@@ -160,6 +160,10 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .switch { display: flex; align-items: center; gap: 10px; font-size: .9rem; margin: 12px 0; }
 .switch input { width: 20px; height: 20px; accent-color: var(--accent); margin: 0; }
+.relay-details { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+.relay-details summary { color: var(--accent); font-size: .9rem; font-weight: 600; cursor: pointer; }
+.relay-details .field, .relay-details .btn { margin-top: 8px; }
+.g-status.relay-status { flex-wrap: wrap; }
 .preview { background: var(--bg); border-radius: 10px; padding: 10px 12px; font-size: .86rem; line-height: 1.6; }
 .actions { display: flex; gap: 8px; }
 .actions .primary { flex: 1; }

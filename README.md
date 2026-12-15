@@ -2,7 +2,7 @@
 
 バイトのシフトを登録して、給料の見込みを計算し、Googleカレンダーへ同期できる Web アプリです。
 スマホのホーム画面に追加すると、アプリのように全画面で使えます（PWA）。
-サーバー側のプログラムもビルドも不要で、静的ファイルを置くだけで動きます。
+アプリ本体はビルド不要で、静的ファイルを置くだけで動きます。ずっと自動で同期したい場合は、自分の Google アカウントで動く Google Apps Script の中継を追加できます。
 
 ## できること
 
@@ -29,7 +29,7 @@ gh api -X POST repos/{owner}/shift-techo/pages -f "source[branch]=main" -f "sour
 1〜2分で `https://<GitHubのユーザー名>.github.io/shift-techo/` で開けるようになります。
 （Netlify や Cloudflare Pages に、このフォルダをそのままアップロードしても動きます）
 
-> 公開されるのはアプリのプログラムだけです。シフトや給料のデータは各自のスマホの中にだけ保存され、サーバーには送られません。
+> シフトや給与計算の設定はブラウザに保存されます。Googleカレンダーと同期すると、勤務先名・日時・休憩・メモなど、予定に必要な項目が Google に送られます。中継を使う場合は、自分の Google Apps Script を経由します。
 
 ### 2. スマホのホーム画面に追加する
 
@@ -56,10 +56,22 @@ gh api -X POST repos/{owner}/shift-techo/pages -f "source[branch]=main" -f "sour
 >
 > Google の画面で `redirect_uri_mismatch` と出たら、手順4の URI が「設定」タブの表示と完全に一致しているか（最後の `/` も含めて）確認してください。
 
+### ずっと自動で同期する（任意）
+
+1. 同期に使う Google アカウントで [Google Apps Script](https://script.google.com/) を開き、「新しいプロジェクト」を作ります。
+2. エディタにある `Code.gs` の中身を、このリポジトリの [`relay/Code.gs`](relay/Code.gs) で置き換えます。コード先頭の `CLIENT_ID` に、アプリの「設定」タブと同じ OAuth クライアント ID を入れます。
+3. プロジェクトの設定で「マニフェスト ファイルをエディタで表示する」をオンにします。エディタに表示された `appsscript.json` の中身を [`relay/appsscript.json`](relay/appsscript.json) で置き換え、保存します。このマニフェストで Calendar 拡張サービスを追加します。Apps Script を標準の Google Cloud プロジェクトに紐づけている場合は、そのプロジェクトでも Google Calendar API を有効にします。 [マニフェストの編集](https://developers.google.com/apps-script/concepts/manifests)、[拡張サービスの設定](https://developers.google.com/apps-script/guides/services/advanced)
+4. 「デプロイ → 新しいデプロイ」で種類を「ウェブアプリ」にします。「次のユーザーとして実行」は **自分**、「アクセスできるユーザー」は **全員**（Google にログインしていない人も含む設定）を選びます。「デプロイ」を押し、同期に使う Google アカウントでカレンダーへのアクセスを許可します。 [ウェブアプリのデプロイ](https://developers.google.com/apps-script/guides/web)
+5. 発行された `/exec` で終わるウェブアプリの URL をコピーし、シフト手帳の「設定 → ずっと自動で同期する」に貼って「オンにする」を押します。Google の画面が出たら、中継をデプロイしたアカウントでログインします。
+
+中継 URL は誰でも開けます。カレンダーの一覧取得や予定の操作には、最初の接続で発行される端末ごとの合鍵が必要です。合鍵はブラウザに保存され、JSON バックアップには含まれません。中継は最大10台分の合鍵を保持し、11台目を登録すると最も古い合鍵が無効になります。
+
+端末で中継の利用をやめるときは「オフにする」を押します。中継そのものを停止するには、Apps Script の「デプロイ → デプロイを管理」で該当のデプロイをアーカイブします。 [デプロイの管理](https://developers.google.com/apps-script/concepts/deployments)
+
 ### 同期のしくみ
 
-- シフトを保存・削除すると「未同期」の印が付き、ログイン中なら自動で反映されます
-- Google のログインは約1時間で切れます。切れたあとは画面上部の「同期する」を押すと Google の画面へ移動し、すぐ戻ってきて同期されます
+- シフトを保存・削除すると「未同期」の印が付きます。「シフトを保存したら自動で同期する」がオンで、中継か有効な Google ログインがあれば反映されます。オフライン中の変更は、アプリがオンラインに戻ったときに同期します
+- 中継を使う場合は、アプリの Google ログインが切れたあとも自動同期が続きます。直接同期ではログインが約1時間で切れます。そのあとは画面上部の「同期する」からログインし直して同期できます
 - 「◯月を同期」「全シフトを同期」は、Google 側で予定を消してしまった場合などに作り直すときに使います
 - Google 側で予定を編集しても、アプリには戻りません（一方向同期）
 
@@ -71,6 +83,8 @@ python3 -m http.server 8000
 
 ブラウザで http://localhost:8000 を開きます。
 
+中継のテストは `node --test tests/` で実行できます。`node tests/mock-relay.mjs` を起動すると、localhost のアプリから `http://localhost:8798/` を中継 URL として使えます。模擬中継は `test-token` を受け付け、`GET /__events` で模擬カレンダーの内容を確認できます。
+
 ## ファイル構成
 
 | ファイル | 内容 |
@@ -81,8 +95,11 @@ python3 -m http.server 8000
 | `manifest.webmanifest` | ホーム画面アプリとしての名前・アイコン |
 | `sw.js` | オフラインで開けるようにするキャッシュ処理 |
 | `icons/` | アプリのアイコン |
+| `relay/Code.gs` | 任意の Apps Script 中継 |
+| `relay/appsscript.json` | 中継のマニフェストと権限設定 |
+| `tests/` | Node.js のテストとローカル用模擬中継 |
 
-アプリを更新して公開し直したときは、`sw.js` の `CACHE` の番号（`shift-techo-v2` など）を1つ上げると、スマホ側に新しい版が確実に届きます。
+アプリを更新して公開し直すときは、`sw.js` の `CACHE` の番号（現在は `shift-techo-v3`）を上げると、Service Worker が古いキャッシュを削除します。
 
 ## この先の拡張アイデア
 

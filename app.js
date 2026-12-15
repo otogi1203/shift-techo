@@ -53,10 +53,11 @@ function textOn(hex) {
 function defaultState() {
   return {
     workplaces: [],
-    shifts: [],          // {id, date, workplaceId, start, end, break, memo, dirty, gcalId, gcalCal}
+    shifts: [],          // {id, date, workplaceId, start, end, break, memo, dirty, gcalId, gcalCal, gcalNew}
     pendingDeletes: [],  // Googleカレンダー側でまだ消していない予定 {cal, id}
     settings: {
       clientId: '',
+      relayUrl: '',
       calendarId: 'primary',
       calendarName: 'メインのカレンダー',
       autoSync: true,
@@ -135,7 +136,24 @@ function addShift(v) {
   save(); render(); maybeAutoSync();
 }
 function queueDelete(s) {
-  if (s.gcalId) state.pendingDeletes.push({ cal: s.gcalCal || state.settings.calendarId, id: s.gcalId });
+  const cal = s.gcalCal || state.settings.calendarId;
+  if (s.gcalId && !state.pendingDeletes.some(d => d.cal === cal && d.id === s.gcalId)) {
+    // 未確定の予定は、中継で Google が別の ID を付けていることがある。
+    const shiftTechoId = (s.gcalNew || s.dirty) && s.id;
+    state.pendingDeletes.push({ cal, id: s.gcalId, ...(shiftTechoId ? { shiftTechoId } : {}) });
+  }
+}
+const shiftRevisions = new WeakMap();
+function markDirty(s) {
+  s.dirty = true;
+  shiftRevisions.set(s, (shiftRevisions.get(s) || 0) + 1);
+}
+function detachEvent(s) {
+  queueDelete(s);
+  s.gcalId = null;
+  s.gcalCal = null;
+  delete s.gcalNew;
+  markDirty(s);
 }
 function deleteShift(id) {
   const s = state.shifts.find(x => x.id === id);
@@ -243,15 +261,17 @@ let calendars = null, calendarsLoading = false;
 
 function renderSettings() {
   const st = state.settings;
-  const connected = tokenValid();
+  const connected = canSync();
   const isFile = location.protocol === 'file:';
+  const relayDetails = $('.relay-details');
+  const relayDraft = $('#relayUrl')?.value ?? st.relayUrl;
 
   if (connected && !calendars && !calendarsLoading) {
     loadCalendars()
       .catch(e => {
         toast(e.message);
         // 取得に失敗しても再取得を繰り返さないよう、今の同期先だけの一覧にしておく
-        if (tokenValid()) calendars = [{ id: st.calendarId, name: st.calendarName }];
+        if (canSync()) calendars = [{ id: state.settings.calendarId, name: state.settings.calendarName }];
       })
       .finally(() => { if (view.tab === 'settings') renderSettings(); });
   }
@@ -306,10 +326,20 @@ function renderSettings() {
     : `<button class="btn primary wide" data-act="gConnect" ${isFile ? 'disabled' : ''}>Googleアカウントで接続</button>`}
 
     <label class="switch"><input type="checkbox" id="autoSync" ${st.autoSync ? 'checked' : ''}>シフトを保存したら自動で同期する</label>
-    <p class="hint">Google のログインは約1時間で切れます。切れたあとは「同期する」を押すと Google の画面に移動して、すぐ戻ってきます。</p>
+    ${relay ? `<div class="g-status relay-status">
+      <span class="ok">● ずっと自動で同期: オン</span>
+      <button class="link danger small" data-act="relayOff">オフにする</button>
+    </div>` : `<details class="relay-details" ${(relayDetails?.open ?? !!st.relayUrl) ? 'open' : ''}>
+      <summary>ずっと自動で同期する</summary>
+      <p class="hint">今は、接続してから約1時間たつと自動の同期が止まります。中継の URL を登録すると、止まらずに自動で同期できます。</p>
+      <label class="field">中継の URL
+        <input id="relayUrl" type="url" value="${esc(relayDraft)}" autocomplete="off" spellcheck="false" ${pairing ? 'disabled' : ''}>
+      </label>
+      <button class="btn small" data-act="relayOn" ${isFile || syncing || pairing ? 'disabled' : ''}>${pairing ? '接続中…' : 'オンにする'}</button>
+    </details>`}
     <div class="btn-row">
-      <button class="btn" data-act="syncMonth" ${st.clientId && !isFile ? '' : 'disabled'}>${view.y}年${view.m + 1}月を同期</button>
-      <button class="btn ghost" data-act="syncAll" ${st.clientId && !isFile ? '' : 'disabled'}>全シフトを同期</button>
+      <button class="btn" data-act="syncMonth" ${(connected || st.clientId) && !isFile && !syncing && !pairing ? '' : 'disabled'}>${view.y}年${view.m + 1}月を同期</button>
+      <button class="btn ghost" data-act="syncAll" ${(connected || st.clientId) && !isFile && !syncing && !pairing ? '' : 'disabled'}>全シフトを同期</button>
     </div>
     <p class="hint">${syncing ? '同期中…' : st.lastSync ? `最終同期: ${new Date(st.lastSync).toLocaleString('ja-JP')}` : 'まだ同期していません'}
       ・同期はこのアプリ → Googleカレンダーの一方向です。</p>
@@ -476,7 +506,9 @@ function openShiftForm(shift, date, wpId) {
     if (v.start === v.end) { toast('開始と終了が同じ時刻です'); return; }
     if (isNew) addShift(v);
     else {
-      Object.assign(state.shifts.find(x => x.id === shift.id), v, { dirty: true });
+      const edited = state.shifts.find(x => x.id === shift.id);
+      Object.assign(edited, v);
+      markDirty(edited);
       save(); render(); maybeAutoSync();
     }
     toast('保存しました');
@@ -570,7 +602,7 @@ function openWpForm(id) {
     if (orig) {
       const changed = orig.name !== w.name || orig.colorId !== w.colorId;
       Object.assign(orig, w);
-      if (changed) state.shifts.forEach(s => { if (s.workplaceId === orig.id) s.dirty = true; });
+      if (changed) state.shifts.forEach(s => { if (s.workplaceId === orig.id) markDirty(s); });
     } else {
       state.workplaces.push(w);
     }
@@ -588,24 +620,35 @@ function openWpForm(id) {
    ========================================================= */
 const TOKEN_KEY = 'shift-techo-token';
 const AUTH_KEY = 'shift-techo-auth';
+const RELAY_KEY = 'shift-techo-relay';
+let relay = null;
+try {
+  const stored = JSON.parse(localStorage.getItem(RELAY_KEY) || 'null');
+  if (validRelayUrl(stored?.url) && /^[a-f0-9]{64}$/.test(stored.key)) relay = stored;
+} catch { /* 保存された中継の情報を読み取れない */ }
 let token = null;
 try { token = JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null'); } catch { token = null; }
 let syncing = false;
+let pairing = null;
 
-const tokenValid = () => !!token && Date.now() < token.exp - 60_000;
+const tokenValid = () => !!token?.v && Date.now() < token.exp - 60_000;
+const canSync = () => !!relay || tokenValid();
 const pendingCount = () => state.shifts.filter(s => s.dirty).length + state.pendingDeletes.length;
 function clearToken() { token = null; localStorage.removeItem(TOKEN_KEY); }
 // Google Cloud に「承認済みのリダイレクト URI」として登録する URL
 const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
 
-// Google のログイン画面へ移動する。after は戻ってきたあとにやること（connect / dirty / month / all）
+// Google のログイン画面へ移動する。after は戻ってきたあとにやること（connect / pair / dirty / month / all）
 function beginAuth(after) {
   const st = state.settings;
   if (!st.clientId) { toast('先に設定タブでクライアント ID を入力してください'); return; }
   if (location.protocol === 'file:') { toast('file:// では使えません。サーバー経由で開いてください'); return; }
   if (!navigator.onLine) { toast('オフラインのため接続できません'); return; }
-  const nonce = uid() + uid();
-  localStorage.setItem(AUTH_KEY, JSON.stringify({ nonce, after, y: view.y, m: view.m, tab: view.tab }));
+  const nonce = newEventId();
+  localStorage.setItem(AUTH_KEY, JSON.stringify({
+    nonce, after, y: view.y, m: view.m, tab: view.tab,
+    ...(after === 'pair' ? { relayUrl: st.relayUrl } : {}),
+  }));
   const p = new URLSearchParams({
     client_id: st.clientId,
     redirect_uri: redirectUri(),
@@ -637,6 +680,10 @@ function handleAuthRedirect() {
     toast('カレンダーへのアクセスがすべて許可されませんでした。もう一度接続して、すべてにチェックを入れてください');
     return null;
   }
+  if (saved.after === 'pair' && saved.relayUrl !== state.settings.relayUrl) {
+    toast('中継の URL が変わりました。設定タブでもう一度オンにしてください');
+    return null;
+  }
   token = { v: p.get('access_token'), exp: Date.now() + Number(p.get('expires_in') || 3600) * 1000 };
   localStorage.setItem(TOKEN_KEY, JSON.stringify(token));
   state.settings.everConnected = true;
@@ -647,16 +694,27 @@ function handleAuthRedirect() {
 // 同期ボタンから呼ぶ。ログインが切れていれば Google へ移動し、戻ってきてから同期する
 function requestSync(kind) {
   if (syncing) { toast('同期中です…'); return; }
-  if (!tokenValid()) { beginAuth(kind); return; }
+  if (pairing) return;
+  if (!canSync()) { beginAuth(kind); return; }
   const list = kind === 'month' ? shiftsInMonth(view.y, view.m)
     : kind === 'all' ? state.shifts
     : state.shifts.filter(s => s.dirty);
   syncShifts(list, { force: kind !== 'dirty' });
 }
 
+function syncError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+async function fetchSync(url, options) {
+  try { return await fetch(url, options); }
+  catch { throw syncError(0, '通信できませんでした。接続を確認してください'); }
+}
+
 async function gapi(method, path, body) {
-  if (!tokenValid()) throw new Error('Google へのログインが切れました。もう一度同期してください');
-  const res = await fetch(API + path, {
+  if (!tokenValid()) throw syncError(401, 'Google へのログインが切れました。もう一度同期してください');
+  const credential = token;
+  const res = await fetchSync(API + path, {
     method,
     headers: { Authorization: `Bearer ${token.v}`, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
@@ -664,22 +722,110 @@ async function gapi(method, path, body) {
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    if (res.status === 401) clearToken();
-    const e = new Error(res.status === 401 ? '認証の期限が切れました。もう一度同期してください' : (data?.error?.message || `HTTP ${res.status}`));
-    e.status = res.status;
-    throw e;
+    if (res.status === 401 && token === credential) clearToken();
+    throw syncError(res.status, res.status === 401
+      ? '認証の期限が切れました。もう一度同期してください'
+      : data?.error?.message || `HTTP ${res.status}`);
   }
+  if (!data) throw syncError(0, 'Googleカレンダーの応答を読み取れませんでした');
   return data;
 }
-const ignoreGone = e => { if (e.status !== 404 && e.status !== 410) throw e; };
+const isGone = e => e.status === 404 || e.status === 410;
+
+function validRelayUrl(url) {
+  if (typeof url !== 'string' || url !== url.trim()) return false;
+  if (/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url)) return true;
+  const local = /^http:\/\/localhost:([0-9]+)\/$/.exec(url);
+  return location.hostname === 'localhost' && !!local && Number(local[1]) > 0 && Number(local[1]) <= 65535;
+}
+
+function clearRelay() {
+  pairing = null;
+  relay = null;
+  calendars = null;
+  localStorage.removeItem(RELAY_KEY);
+}
+
+function relayError(result, connection) {
+  if (result.status === 401 && connection.key) {
+    if (relay === connection) clearRelay();
+    return syncError(401, '中継の接続が切れました。設定タブで「ずっと自動で同期する」をもう一度オンにしてください');
+  }
+  return syncError(result.status, result.message || '中継でエラーが発生しました');
+}
+
+async function relayRequest(connection, request) {
+  const body = JSON.stringify({ ...request, key: connection.key });
+  // 文字列の既定の Content-Type を使い、プリフライトを発生させない。
+  const res = await fetchSync(connection.url, { method: 'POST', body });
+  const result = await res.json().catch(() => null);
+  if (res.status === 401) throw relayError({ status: 401 }, connection);
+  if (result?.ok === false && Number.isInteger(result.status)) throw relayError(result, connection);
+  if (!res.ok || result?.ok !== true) throw syncError(0, '中継の応答を読み取れませんでした');
+  return result.data;
+}
+
+function enableRelay() {
+  const url = $('#relayUrl')?.value.trim();
+  if (!validRelayUrl(url)) {
+    toast('ウェブアプリの URL（https://script.google.com/macros/s/…/exec）を入力してください');
+    return;
+  }
+  state.settings.relayUrl = url;
+  save();
+  if (tokenValid()) pairRelay();
+  else beginAuth('pair');
+}
+
+async function pairRelay() {
+  const url = state.settings.relayUrl;
+  if (pairing || relay || syncing || !tokenValid() || !validRelayUrl(url)) return;
+  const attempt = { url };
+  const pairingState = state;
+  pairing = attempt;
+  render();
+  let connected = false;
+  try {
+    const { key } = await relayRequest(attempt, { action: 'pair', token: token.v });
+    if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) throw new Error('中継の合鍵を読み取れませんでした');
+    const connection = { url, key };
+    if (pairing !== attempt || state !== pairingState) {
+      relayRequest(connection, { action: 'unpair' }).catch(() => {});
+      return;
+    }
+    localStorage.setItem(RELAY_KEY, JSON.stringify(connection));
+    relay = connection;
+    calendars = null;
+    state.settings.everConnected = true;
+    save();
+    connected = true;
+    toast('ずっと自動で同期する設定をオンにしました');
+  } catch (e) {
+    if (pairing === attempt) toast(`中継に接続できませんでした: ${e.message}`);
+  } finally {
+    if (pairing === attempt) { pairing = null; render(); }
+  }
+  if (connected && pendingCount()) syncShifts(state.shifts.filter(s => s.dirty));
+}
+
+function disableRelay() {
+  const connection = relay;
+  if (connection) relayRequest(connection, { action: 'unpair' }).catch(() => {});
+  clearRelay();
+}
 
 async function loadCalendars() {
+  const connection = relay;
+  const credential = token;
   calendarsLoading = true;
   try {
-    const r = await gapi('GET', '/users/me/calendarList?minAccessRole=writer&maxResults=250');
-    calendars = (r.items || []).map(c => ({
+    const items = connection
+      ? await relayRequest(connection, { action: 'calendars' })
+      : (await gapi('GET', '/users/me/calendarList?minAccessRole=writer&maxResults=250')).items || [];
+    if (relay !== connection || (!connection && token !== credential)) return;
+    calendars = items.map(c => ({
       id: c.primary ? 'primary' : c.id,
-      name: c.primary ? `${c.summary}（メイン）` : (c.summaryOverride || c.summary),
+      name: c.primary ? `${c.summaryOverride || c.summary}（メイン）` : (c.summaryOverride || c.summary),
     }));
   } finally { calendarsLoading = false; }
 }
@@ -704,51 +850,159 @@ function toEvent(s) {
   };
 }
 
-// list のシフトを Googleカレンダーへ反映（force=false なら変更があったものだけ）
-async function syncShifts(list, { force = false } = {}) {
-  if (syncing) { toast('同期中です…'); return; }
-  syncing = true; render();
-  let done = 0;
+function newEventId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(20)), byte => (byte & 31).toString(32)).join('');
+}
+
+async function sendDirect(op, replaceId) {
+  const path = `/calendars/${encodeURIComponent(op.cal)}/events`;
+  const eventPath = `${path}/${encodeURIComponent(op.id)}`;
+  if (op.op === 'delete') {
+    try { await gapi('DELETE', eventPath); }
+    catch (e) { if (!isGone(e)) throw e; }
+    return { ok: true, id: op.id };
+  }
+  if (op.isNew) {
+    try {
+      const created = await gapi('POST', path, { ...op.event, id: op.id });
+      return { ok: true, id: created.id };
+    } catch (e) { if (e.status !== 409) throw e; }
+  }
   try {
-    const cur = state.settings.calendarId || 'primary';
-    const evPath = cal => `/calendars/${encodeURIComponent(cal)}/events`;
-
-    for (const d of [...state.pendingDeletes]) {
-      await gapi('DELETE', `${evPath(d.cal)}/${encodeURIComponent(d.id)}`).catch(ignoreGone);
-      state.pendingDeletes = state.pendingDeletes.filter(x => x !== d);
-      save(); done++;
-    }
-
-    for (const s of list) {
-      if (!state.shifts.includes(s)) continue;             // 同期中に削除された
-      if (!force && !s.dirty && s.gcalId && s.gcalCal === cur) continue;
-      if (s.gcalId && s.gcalCal && s.gcalCal !== cur) {     // 同期先カレンダーが変わった
-        await gapi('DELETE', `${evPath(s.gcalCal)}/${encodeURIComponent(s.gcalId)}`).catch(ignoreGone);
-        s.gcalId = null;
-      }
-      const body = toEvent(s);
-      if (s.gcalId) {
-        try { await gapi('PUT', `${evPath(cur)}/${encodeURIComponent(s.gcalId)}`, body); }
-        catch (e) { ignoreGone(e); s.gcalId = (await gapi('POST', evPath(cur), body)).id; }
-      } else {
-        s.gcalId = (await gapi('POST', evPath(cur), body)).id;
-      }
-      s.gcalCal = cur; s.dirty = false;
-      save(); done++;
-    }
-    state.settings.lastSync = new Date().toISOString(); save();
-    toast(done ? `Googleカレンダーに反映しました（${done}件）` : 'すべて同期済みです');
+    const updated = await gapi('PUT', eventPath, op.event);
+    return { ok: true, id: updated.id };
   } catch (e) {
-    console.error(e);
-    toast(`同期できませんでした: ${e.message}`);
+    if (!isGone(e)) throw e;
+    const id = replaceId();
+    if (!id) return { ok: true, id: op.id };
+    op.id = id;
+    const created = await gapi('POST', path, { ...op.event, id });
+    return { ok: true, id: created.id };
+  }
+}
+
+function prepareOperation(task, cal) {
+  if (task.deletion) {
+    const { id, cal, shiftTechoId } = task.deletion;
+    return { op: 'delete', id, cal, shiftTechoId };
+  }
+  const s = task.shift;
+  if (!state.shifts.includes(s)) return null;
+  if (!s.gcalId) {
+    s.gcalId = newEventId();
+    s.gcalNew = true;
+  }
+  s.gcalCal = cal;
+  s.dirty = true;
+  task.revision = shiftRevisions.get(s);
+  return { op: 'upsert', id: s.gcalId, cal, isNew: !!s.gcalNew, event: toEvent(s) };
+}
+
+function applySyncResult(task, op, result) {
+  if (task.deletion) {
+    state.pendingDeletes = state.pendingDeletes.filter(d => d !== task.deletion);
+    return;
+  }
+  const s = task.shift;
+  if (!state.shifts.includes(s) || s.gcalId !== op.id || s.gcalCal !== op.cal) {
+    queueDelete({ gcalCal: op.cal, gcalId: result.id });
+    return;
+  }
+  s.gcalId = result.id;
+  delete s.gcalNew;
+  s.dirty = shiftRevisions.get(s) !== task.revision || state.settings.calendarId !== op.cal;
+}
+
+async function syncShifts(list, { force = false } = {}) {
+  if (syncing || pairing) return;
+  syncing = true;
+  const activeState = state;
+  const connection = relay;
+  const credential = token;
+  const cal = state.settings.calendarId;
+  const sameConnection = () => state === activeState && relay === connection && (!!connection || token === credential);
+  let done = 0;
+  let failed = 0;
+  let firstError;
+  let completed = false;
+  render();
+  try {
+    const selected = list.filter(s => force || s.dirty || !s.gcalId || s.gcalCal !== cal);
+    for (const s of selected) {
+      if (s.gcalId && s.gcalCal && s.gcalCal !== cal) detachEvent(s);
+    }
+    save();
+    const tasks = [
+      ...state.pendingDeletes.map(deletion => ({ deletion })),
+      ...selected.map(shift => ({ shift })),
+    ];
+    const batchSize = connection ? 10 : 1;
+    for (let i = 0; i < tasks.length; i += batchSize) {
+      if (!sameConnection() || state.settings.calendarId !== cal) break;
+      const batch = tasks.slice(i, i + batchSize)
+        .map(task => ({ task, op: prepareOperation(task, cal) }))
+        .filter(item => item.op);
+      if (!batch.length) continue;
+      save(); // Google へ送る前に、再試行で使う予定 ID を保存する
+      let results;
+      if (connection) {
+        results = await relayRequest(connection, { action: 'ops', ops: batch.map(item => item.op) });
+        if (!Array.isArray(results) || results.length !== batch.length) {
+          throw syncError(0, '中継の同期結果を読み取れませんでした');
+        }
+      } else {
+        const [{ task, op }] = batch;
+        try {
+          results = [await sendDirect(op, () => {
+            if (!sameConnection() || state.settings.calendarId !== cal || !state.shifts.includes(task.shift)) return null;
+            task.shift.gcalId = newEventId();
+            task.shift.gcalNew = true;
+            save();
+            return task.shift.gcalId;
+          })];
+        } catch (e) {
+          if (e.status === 0 || e.status === 401 || !e.status) throw e;
+          results = [{ ok: false, status: e.status, message: e.message }];
+        }
+      }
+      if (state !== activeState) return;
+      let authError;
+      for (let j = 0; j < batch.length; j++) {
+        const result = results[j];
+        if (result?.ok === true && (batch[j].task.deletion || (typeof result.id === 'string' && result.id))) {
+          applySyncResult(batch[j].task, batch[j].op, result);
+          done++;
+        } else {
+          failed++;
+          firstError ??= result?.message || '同期結果を読み取れませんでした';
+          if (connection && result?.status === 401) authError = relayError(result, connection);
+        }
+      }
+      save();
+      if (authError) throw authError;
+    }
+    if (!sameConnection()) return;
+    if (failed) {
+      toast(`同期できなかった変更が ${failed} 件あります: ${firstError}`);
+    } else {
+      if (state.settings.calendarId === cal) state.settings.lastSync = new Date().toISOString();
+      save();
+      completed = true;
+      if (state.settings.calendarId === cal) {
+        toast(done ? `Googleカレンダーに反映しました（${done}件）` : 'すべて同期済みです');
+      }
+    }
+  } catch (e) {
+    if (state === activeState) toast(`同期できませんでした: ${e.message}`);
   } finally {
     syncing = false;
     render();
+    if (completed) maybeAutoSync();
   }
 }
 
 function maybeAutoSync() {
-  if (state.settings.autoSync && tokenValid() && navigator.onLine && pendingCount() > 0 && !syncing) {
+  if (state.settings.autoSync && canSync() && navigator.onLine && pendingCount() > 0 && !syncing && !pairing) {
     syncShifts(state.shifts.filter(s => s.dirty));
   } else {
     renderSyncBanner();
@@ -761,6 +1015,8 @@ function connectGoogle() {
   beginAuth('connect');
 }
 function disconnectGoogle() {
+  disableRelay();
+  localStorage.removeItem(AUTH_KEY);
   if (token) {
     fetch('https://oauth2.googleapis.com/revoke', {
       method: 'POST', mode: 'no-cors',
@@ -778,7 +1034,7 @@ function setClientId(v) {
   v = v.trim();
   if (v === state.settings.clientId) return;
   state.settings.clientId = v;
-  state.settings.everConnected = false;
+  state.settings.everConnected = !!relay;
   clearToken(); calendars = null;
   save();
 }
@@ -877,6 +1133,9 @@ $('#view-settings').addEventListener('click', e => {
     case 'editWp': openWpForm(el.dataset.id); break;
     case 'gConnect': connectGoogle(); break;
     case 'gDisconnect': disconnectGoogle(); break;
+    case 'relayOn': enableRelay(); break;
+    case 'relayOff':
+      disableRelay(); render(); toast('ずっと自動で同期する設定をオフにしました'); break;
     case 'syncMonth': requestSync('month'); break;
     case 'syncAll': requestSync('all'); break;
     case 'install':
@@ -897,8 +1156,11 @@ $('#view-settings').addEventListener('click', e => {
       download(`shift-techo-backup-${ymd(new Date())}.json`, JSON.stringify(state, null, 2), 'application/json'); break;
     case 'reset':
       if (confirm('このアプリのデータをすべて消去します（Googleカレンダーの予定は残ります）。元に戻せません。よろしいですか？')) {
+        disableRelay();
         localStorage.removeItem(STORAGE_KEY);
-        clearToken(); calendars = null;
+        localStorage.removeItem(AUTH_KEY);
+        clearToken();
+        $('#view-settings').replaceChildren();
         state = load(); save(); render();
         toast('消去しました');
       }
@@ -908,7 +1170,10 @@ $('#view-settings').addEventListener('click', e => {
 
 $('#view-settings').addEventListener('change', e => {
   const t = e.target;
-  if (t.id === 'clientId') { setClientId(t.value); renderSettings(); }
+  if (t.id === 'clientId') {
+    setClientId(t.value);
+    renderSettings();
+  }
   else if (t.id === 'autoSync') { state.settings.autoSync = t.checked; save(); maybeAutoSync(); }
   else if (t.id === 'calSelect') {
     const st = state.settings;
@@ -917,9 +1182,9 @@ $('#view-settings').addEventListener('change', e => {
         !confirm('同期先を変えると、同期済みの予定は元のカレンダーから削除され、新しいカレンダーに作り直されます。よろしいですか？')) {
       t.value = st.calendarId; return;
     }
+    state.shifts.forEach(s => { if (s.gcalId) detachEvent(s); });
     st.calendarId = t.value;
     st.calendarName = calendars?.find(c => c.id === t.value)?.name || t.value;
-    state.shifts.forEach(s => { if (s.gcalId) s.dirty = true; });
     save(); maybeAutoSync(); renderSettings();
   } else if (t.id === 'restoreFile') {
     const file = t.files[0];
@@ -930,6 +1195,8 @@ $('#view-settings').addEventListener('change', e => {
       if (!confirm(`勤務先 ${s.workplaces.length} 件・シフト ${s.shifts.length} 件で今のデータを上書きします。よろしいですか？`)) return;
       const d = defaultState();
       state = { ...d, ...s, settings: { ...d.settings, ...(s.settings || {}), clientId: s.settings?.clientId || state.settings.clientId } };
+      if (relay) Object.assign(state.settings, { relayUrl: relay.url, everConnected: true });
+      $('#view-settings').replaceChildren();
       save(); render(); toast('復元しました');
     }).catch(err => toast(`復元できませんでした: ${err.message}`))
       .finally(() => { t.value = ''; });
@@ -968,5 +1235,6 @@ window.addEventListener('online', () => maybeAutoSync());
 const afterAuth = handleAuthRedirect();
 render();
 if (afterAuth === 'connect') { toast('Googleカレンダーに接続しました'); maybeAutoSync(); }
+else if (afterAuth === 'pair') pairRelay();
 else if (afterAuth) requestSync(afterAuth);
 else maybeAutoSync();
