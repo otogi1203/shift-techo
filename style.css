@@ -10,6 +10,7 @@
   --sun: #ff9d9d;
   --sat: #9cc4ff;
   --line: #46616a;
+  --grid-line: #2f4d57;
   --card-line: transparent;
   --input: #102a32;
   --hover: #1c3a43;
@@ -39,6 +40,7 @@
   --sun: #ff9a9a;
   --sat: #93b7ff;
   --line: #505d80;
+  --grid-line: #38436a;
   --input: #18213b;
   --hover: #262f50;
   --pressed: #2c385a;
@@ -67,6 +69,7 @@
   --sun: #c8102e;
   --sat: #0a5fd0;
   --line: #d0d4db;
+  --grid-line: #d8dbe2;
   --card-line: #dee0e6;
   --input: #f7f7fa;
   --hover: #f0f1f5;
@@ -144,14 +147,16 @@ main { flex: 1; padding: 0 8px; }
 .weekdays span:last-child { color: var(--sat); }
 .grid {
   display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px;
-  padding: 1px;
+  background: var(--grid-line); border: 1px solid var(--grid-line);
+  border-radius: var(--radius); overflow: hidden;
   touch-action: pan-y;
 }
 .cell {
-  background: transparent; border: none; border-radius: 8px; min-height: 86px; padding: 4px 3px 5px;
+  background: var(--surface); border: none; min-height: 86px; padding: 4px 3px 5px;
   display: flex; flex-direction: column; align-items: stretch; gap: 2px; text-align: left;
   min-width: 0; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
+.cell.out { background: var(--bg); }
 @media (hover: hover) { .cell:hover { background: var(--hover); } }
 .cell:active { background: var(--pressed); }
 .cell:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }

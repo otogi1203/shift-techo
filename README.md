@@ -105,7 +105,7 @@ python3 -m http.server 8000
 | `relay/appsscript.json` | 中継のマニフェストと権限設定 |
 | `tests/` | Node.js のテストとローカル用模擬中継 |
 
-アプリを更新して公開し直すときは、`sw.js` の `CACHE` の番号（現在は `shift-techo-v4`）を上げると、Service Worker が古いキャッシュを削除します。
+アプリを更新して公開し直すときは、`sw.js` の `CACHE` の番号（現在は `shift-techo-v5`）を上げると、Service Worker が古いキャッシュを削除します。
 
 ## この先の拡張アイデア
 
