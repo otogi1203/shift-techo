@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { calendarError, createRelay } from './mock-relay.mjs';
+
+test('Code.gs に数値の区切り文字や論理代入演算子がない', () => {
+  const source = readFileSync(new URL('../relay/Code.gs', import.meta.url), 'utf8');
+  const numericSeparator = /\b(?:\d+_\d|0x[\da-f]+_[\da-f]|0b[01]+_[01]|0o[0-7]+_[0-7])|\d\.?e[+-]?\d+_\d/i;
+  assert.equal(source.match(numericSeparator)?.[0], undefined, '数値の区切り文字が見つかりました');
+  assert.equal(source.match(/\?\?=|\|\|=|&&=/)?.[0], undefined, '論理代入演算子が見つかりました');
+});
 
 const request = {
   action: 'find', names: ['駅前 Cafe'], known: [],

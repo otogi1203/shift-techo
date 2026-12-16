@@ -109,7 +109,7 @@ function listCalendars() {
   return calendars;
 }
 
-const DAY_MS = 86_400_000;
+const DAY_MS = 86400000;
 const IMPORT_FIELDS = 'nextPageToken,items(id,summary,start/dateTime,end/dateTime,status,eventType,iCalUID,extendedProperties/private,attendees(self,responseStatus))';
 const normalizeName = name => name.normalize('NFKC').toLowerCase().replace(/\s/g, '');
 const eventKey = (cal, id) => JSON.stringify([cal, id]);
