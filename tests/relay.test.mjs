@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { calendarError, createRelay } from './mock-relay.mjs';
 
@@ -122,4 +123,11 @@ test('ID の衝突や更新時の 404/410 から復旧し、API のエラーコ�
     calendar.get = () => { throw new Error('不明なエラー'); };
     assert.equal(ops(relay, key, op)[0].status, 500);
   }
+});
+
+test('Code.gs に数値の区切り文字や論理代入演算子がない', () => {
+  const source = readFileSync(new URL('../relay/Code.gs', import.meta.url), 'utf8');
+  const numericSeparator = /\b(?:\d+_\d|0x[\da-f]+_[\da-f]|0b[01]+_[01]|0o[0-7]+_[0-7])|\d\.?e[+-]?\d+_\d/i;
+  assert.equal(source.match(numericSeparator)?.[0], undefined, '数値の区切り文字が見つかりました');
+  assert.equal(source.match(/\?\?=|\|\|=|&&=/)?.[0], undefined, '論理代入演算子が見つかりました');
 });

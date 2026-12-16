@@ -49,9 +49,8 @@ const shiftColors = ({ hex, soft }) => `--shift-hex:${hex};--shift-soft:${soft}`
 function defaultState() {
   return {
     workplaces: [],
-    shifts: [],          // {id, date, workplaceId, start, end, break, memo, dirty, gcalId, gcalCal, gcalNew, source}
+    shifts: [],          // {id, date, workplaceId, start, end, break, memo, dirty, gcalId, gcalCal, gcalNew}
     pendingDeletes: [],  // Googleカレンダー側でまだ消していない予定 {cal, id}
-    ignoredEvents: [],   // 取り込み対象から外した予定 {cal, id, date}
     settings: {
       clientId: '',
       relayUrl: '',
@@ -60,10 +59,24 @@ function defaultState() {
       autoSync: true,
       everConnected: false,
       lastSync: null,
-      importEvents: false,
-      lastImport: null,
     },
   };
+}
+function cleanUpImportedShifts(data) {
+  const imported = data.shifts.filter(s => 'source' in s);
+  if (imported.length) {
+    if (confirm(`取り込み機能はなくなりました。Googleカレンダーから取り込んだシフト ${imported.length} 件をアプリから消しますか？（「キャンセル」で普通のシフトとして残ります。残したシフトは「全シフトを同期」で Google にも送られます。どちらでも Google の元の予定は消えません）`)) {
+      data.shifts = data.shifts.filter(s => !('source' in s));
+    } else {
+      imported.forEach(s => { delete s.source; });
+    }
+  }
+  const changed = imported.length > 0 || 'ignoredEvents' in data ||
+    'importEvents' in data.settings || 'lastImport' in data.settings;
+  delete data.ignoredEvents;
+  delete data.settings.importEvents;
+  delete data.settings.lastImport;
+  return changed;
 }
 function load() {
   try {
@@ -86,12 +99,8 @@ function load() {
   return d;
 }
 let state = load();
-let stateRevision = 0;
-function save(next = state) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  stateRevision++;
-  state = next;
-}
+const save = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+if (cleanUpImportedShifts(state)) save();
 
 /* ---------- 計算 ---------- */
 // 終了が開始以前なら日付をまたぐシフトとして扱う
@@ -140,7 +149,6 @@ function addShift(v) {
   save(); render(); maybeAutoSync();
 }
 function queueDelete(s) {
-  if (s.source) return;
   const cal = s.gcalCal || state.settings.calendarId;
   if (s.gcalId && !state.pendingDeletes.some(d => d.cal === cal && d.id === s.gcalId)) {
     // 未確定の予定は、中継で Google が別の ID を付けていることがある。
@@ -150,7 +158,6 @@ function queueDelete(s) {
 }
 const shiftRevisions = new WeakMap();
 function markDirty(s) {
-  if (s.source) return;
   s.dirty = true;
   shiftRevisions.set(s, (shiftRevisions.get(s) || 0) + 1);
 }
@@ -164,10 +171,7 @@ function detachEvent(s) {
 function deleteShift(id) {
   const s = state.shifts.find(x => x.id === id);
   if (!s) return;
-  if (s.source) {
-    const { cal, id, date } = s.source;
-    state.ignoredEvents.push({ cal, id, date });
-  } else queueDelete(s);
+  queueDelete(s);
   state.shifts = state.shifts.filter(x => x.id !== id);
   save(); render(); maybeAutoSync();
 }
@@ -370,10 +374,7 @@ function renderSettings() {
       <button class="btn ghost" data-act="syncAll" ${(connected || st.clientId) && !isFile && !syncing && !pairing ? '' : 'disabled'}>全シフトを同期</button>
     </div>
     <p class="hint">${syncing ? '同期中…' : st.lastSync ? `最終同期: ${new Date(st.lastSync).toLocaleString('ja-JP')}` : 'まだ同期していません'}
-      ・アプリで作ったシフトを Googleカレンダーに同期します。</p>
-    <label class="switch"><input type="checkbox" id="importEvents" ${st.importEvents ? 'checked' : ''}>Googleカレンダーの予定を取り込む</label>
-    <p class="hint">タイトルに勤務先の名前が入った予定を、シフトとして自動で追加します。Googleカレンダーの予定は変わりません。</p>
-    ${st.importEvents ? `<div id="importStatus">${importStatusHtml()}</div>` : ''}
+      ・同期はこのアプリ → Googleカレンダーの一方向です。</p>
   </section>
 
   <section class="card">
@@ -423,7 +424,7 @@ function shiftRow(s) {
   const wp = getWp(s.workplaceId);
   const c = calc(s);
   const [, b] = span(s);
-  const sync = s.source ? '<span class="badge ok">取り込み</span>' : state.settings.everConnected
+  const sync = state.settings.everConnected
     ? (s.dirty ? '<span class="badge">未同期</span>' : '<span class="badge ok">同期済</span>') : '';
   return `<li><button class="shift-row" data-act="edit" data-id="${s.id}">
     <span class="bar" style="${shiftColors(colorOf(wp))}"></span>
@@ -462,11 +463,7 @@ function openDay(date) {
     if (!el) return;
     const act = el.dataset.act;
     if (act === 'close') closeSheet();
-    else if (act === 'edit') {
-      const shift = state.shifts.find(s => s.id === el.dataset.id);
-      if (shift) openShiftForm(shift);
-      else openDay(date);
-    }
+    else if (act === 'edit') openShiftForm(state.shifts.find(s => s.id === el.dataset.id));
     else if (act === 'custom') openShiftForm(null, date, el.dataset.wp);
     else if (act === 'tpl') {
       const wp = getWp(el.dataset.wp);
@@ -487,7 +484,6 @@ function openShiftForm(shift, date, wpId) {
   openSheet(`
     <div class="sheet-head"><button class="link" data-act="back">‹ 戻る</button>
       <h2>${isNew ? 'シフトを追加' : 'シフトを編集'}</h2><span></span></div>
-    ${s.source ? '<p class="hint">Googleカレンダーから取り込んだシフトです。ここで変えても、Google の予定は変わりません。</p>' : ''}
     <form class="form" id="shiftForm" novalidate>
       <label class="field">勤務先
         <select name="workplaceId" required>${state.workplaces.map(w => `<option value="${w.id}" ${w.id === s.workplaceId ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
@@ -508,8 +504,7 @@ function openShiftForm(shift, date, wpId) {
   e => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'back') openDay(backDate);
-    if (act === 'delete' && confirm('このシフトを削除しますか？' +
-        (s.source ? ' Googleカレンダーの予定は残ります。' : ''))) {
+    if (act === 'delete' && confirm('このシフトを削除しますか？')) {
       deleteShift(shift.id);
       openDay(shift.date);
       toast('削除しました');
@@ -544,7 +539,6 @@ function openShiftForm(shift, date, wpId) {
     if (isNew) addShift(v);
     else {
       const edited = state.shifts.find(x => x.id === shift.id);
-      if (!edited) { openDay(backDate); return; }
       Object.assign(edited, v);
       markDirty(edited);
       save(); render(); maybeAutoSync();
@@ -671,7 +665,7 @@ let pairing = null;
 
 const tokenValid = () => !!token?.v && Date.now() < token.exp - 60_000;
 const canSync = () => !!relay || tokenValid();
-const pendingCount = () => state.shifts.filter(s => !s.source && s.dirty).length + state.pendingDeletes.length;
+const pendingCount = () => state.shifts.filter(s => s.dirty).length + state.pendingDeletes.length;
 function clearToken() { token = null; localStorage.removeItem(TOKEN_KEY); }
 // Google Cloud に「承認済みのリダイレクト URI」として登録する URL
 const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
@@ -749,7 +743,7 @@ async function fetchSync(url, options) {
   catch { throw syncError(0, '通信できませんでした。接続を確認してください'); }
 }
 
-async function gapi(method, path, body, { clearExpired = true } = {}) {
+async function gapi(method, path, body) {
   if (!tokenValid()) throw syncError(401, 'Google へのログインが切れました。もう一度同期してください');
   const credential = token;
   const res = await fetchSync(API + path, {
@@ -760,7 +754,7 @@ async function gapi(method, path, body, { clearExpired = true } = {}) {
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    if (clearExpired && res.status === 401 && token === credential) clearToken();
+    if (res.status === 401 && token === credential) clearToken();
     throw syncError(res.status, res.status === 401
       ? '認証の期限が切れました。もう一度同期してください'
       : data?.error?.message || `HTTP ${res.status}`);
@@ -784,26 +778,21 @@ function clearRelay() {
   localStorage.removeItem(RELAY_KEY);
 }
 
-function relayError(result, connection, { clearExpired = true } = {}) {
+function relayError(result, connection) {
   if (result.status === 401 && connection.key) {
-    if (clearExpired && relay === connection) clearRelay();
+    if (relay === connection) clearRelay();
     return syncError(401, '中継の接続が切れました。設定タブで「ずっと自動で同期する」をもう一度オンにしてください');
   }
   return syncError(result.status, result.message || '中継でエラーが発生しました');
 }
 
-async function relayRequest(connection, request, { clearExpired = true } = {}) {
+async function relayRequest(connection, request) {
   const body = JSON.stringify({ ...request, key: connection.key });
   // 文字列の既定の Content-Type を使い、プリフライトを発生させない。
   const res = await fetchSync(connection.url, { method: 'POST', body });
   const result = await res.json().catch(() => null);
-  if (res.status === 401 || (result?.ok === false && Number.isInteger(result.status))) {
-    const error = res.status === 401 ? { status: 401 } : result;
-    throw relayError(error, connection, { clearExpired });
-  }
-  if (request.action === 'find' && res.status === 400) {
-    throw syncError(400, result?.message || '中継が要求を受け付けませんでした');
-  }
+  if (res.status === 401) throw relayError({ status: 401 }, connection);
+  if (result?.ok === false && Number.isInteger(result.status)) throw relayError(result, connection);
   if (!res.ok || result?.ok !== true) throw syncError(0, '中継の応答を読み取れませんでした');
   return result.data;
 }
@@ -849,7 +838,6 @@ async function pairRelay() {
     if (pairing === attempt) { pairing = null; render(); }
   }
   if (connected && pendingCount()) syncShifts(state.shifts.filter(s => s.dirty));
-  else runPendingImport();
 }
 
 function disableRelay() {
@@ -931,7 +919,7 @@ function prepareOperation(task, cal) {
     return { op: 'delete', id, cal, shiftTechoId };
   }
   const s = task.shift;
-  if (s.source || !state.shifts.includes(s)) return null;
+  if (!state.shifts.includes(s)) return null;
   if (!s.gcalId) {
     s.gcalId = newEventId();
     s.gcalNew = true;
@@ -971,7 +959,7 @@ async function syncShifts(list, { force = false } = {}) {
   let completed = false;
   render();
   try {
-    const selected = list.filter(s => !s.source && (force || s.dirty || !s.gcalId || s.gcalCal !== cal));
+    const selected = list.filter(s => force || s.dirty || !s.gcalId || s.gcalCal !== cal);
     for (const s of selected) {
       if (s.gcalId && s.gcalCal && s.gcalCal !== cal) detachEvent(s);
     }
@@ -1042,7 +1030,6 @@ async function syncShifts(list, { force = false } = {}) {
     syncing = false;
     render();
     if (completed) maybeAutoSync();
-    runPendingImport();
   }
 }
 
@@ -1082,263 +1069,6 @@ function setClientId(v) {
   state.settings.everConnected = !!relay;
   clearToken(); calendars = null;
   save();
-}
-
-/* ---------- Googleカレンダーから取り込む ---------- */
-const IMPORT_UPDATE_MESSAGE = '中継のプログラムの更新が必要です。README の手順で更新してください';
-const IMPORT_FIELDS = 'nextPageToken,items(id,summary,start/dateTime,end/dateTime,status,eventType,iCalUID,extendedProperties/private,attendees(self,responseStatus))';
-const DAY_MS = 86_400_000;
-const normalizeName = name => name.normalize('NFKC').toLowerCase().replace(/\s/g, '');
-const eventKey = ({ cal, id }) => JSON.stringify([cal, id]);
-const localTime = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-let importing = false;
-let lastImportAttempt = -Infinity;
-let importUpdateNeeded = null;
-let pendingImport = null;
-
-function importStatusHtml() {
-  const last = state.settings.lastImport;
-  return `<button class="btn small" data-act="importNow" ${importing || syncing || pairing ? 'disabled' : ''}>今すぐ取り込む</button>
-    <p class="hint">${last ? `最終取り込み: ${new Date(last).toLocaleString('ja-JP')}` : 'まだ取り込んでいません'}${importing ? ' ・ 取り込み中…' : ''}</p>
-    ${relay && importUpdateNeeded === relay ? `<p class="hint warn">${IMPORT_UPDATE_MESSAGE}</p>` : ''}`;
-}
-
-function renderImportStatus() {
-  const box = $('#importStatus');
-  if (box) box.innerHTML = importStatusHtml();
-}
-
-function importRange(now) {
-  const y = now.getFullYear(), m = now.getMonth();
-  return {
-    from: new Date(y, m - 1, 1),
-    to: new Date(y, m + 7, 1),
-    firstInterior: ymd(new Date(y, m - 1, 2)),
-    lastDay: ymd(new Date(y, m + 7, 0)),
-  };
-}
-
-async function readDirectImport(read, { from, to, names, known }) {
-  async function* pages(path, params) {
-    const query = new URLSearchParams(params);
-    let pageToken;
-    do {
-      if (pageToken) query.set('pageToken', pageToken);
-      const page = await read(`${path}?${query}`);
-      yield* page.items || [];
-      pageToken = page.nextPageToken;
-    } while (pageToken);
-  }
-  const normalized = names.map(normalizeName);
-  const knownKeys = new Set(known.map(eventKey));
-  const lower = Date.parse(from), upper = Date.parse(to);
-  const calendars = [];
-  const events = [];
-  for await (const c of pages('/users/me/calendarList', {
-    minAccessRole: 'writer', maxResults: '250', fields: 'nextPageToken,items(id,primary)',
-  })) calendars.push(c.primary ? 'primary' : c.id);
-
-  for (const cal of calendars) {
-    for await (const event of pages(`/calendars/${encodeURIComponent(cal)}/events`, {
-      timeMin: from, timeMax: to, singleEvents: 'true', fields: IMPORT_FIELDS,
-    })) {
-      const start = event.start?.dateTime;
-      const end = event.end?.dateTime;
-      const begins = Date.parse(start);
-      const duration = Date.parse(end) - begins;
-      if (typeof start !== 'string' || typeof end !== 'string' || !(duration > 0 && duration < DAY_MS) ||
-          begins < lower || begins >= upper ||
-          event.status === 'cancelled' || (event.eventType ?? 'default') !== 'default' ||
-          Object.prototype.hasOwnProperty.call(event.extendedProperties?.private || {}, 'shiftTechoId') ||
-          event.iCalUID?.endsWith('@shift-techo') ||
-          event.attendees?.some(a => a.self && a.responseStatus === 'declined')) continue;
-      const title = event.summary || '';
-      const name = normalizeName(title);
-      const result = { cal, id: event.id, title, start, end };
-      if (knownKeys.has(eventKey(result)) || normalized.some(n => name.includes(n))) events.push(result);
-    }
-  }
-  return { calendars, events };
-}
-
-function validateImport(result) {
-  if (!Array.isArray(result?.calendars) || !result.calendars.every(c => typeof c === 'string' && c) ||
-      !Array.isArray(result.events)) throw new Error('取り込み結果を読み取れませんでした');
-  const calendars = new Set(result.calendars);
-  if (result.events.some(event => {
-    if (!calendars.has(event?.cal) || typeof event.id !== 'string' || !event.id ||
-        typeof event.title !== 'string' || typeof event.start !== 'string' || typeof event.end !== 'string') return true;
-    const duration = Date.parse(event.end) - Date.parse(event.start);
-    return !(duration > 0 && duration < DAY_MS);
-  })) {
-    throw new Error('取り込み結果を読み取れませんでした');
-  }
-  return result;
-}
-
-async function readRelayImport(read, { from, to, names, known }) {
-  // 上限を超える場合は分けて取得し、すべての応答がそろってから使う。
-  const batches = Math.max(Math.ceil(names.length / 50), Math.ceil(known.length / 1000));
-  const events = new Map();
-  let calendars;
-  for (let i = 0; i < batches; i++) {
-    const batchNames = names.slice(i * 50, (i + 1) * 50);
-    const result = validateImport(await read({
-      action: 'find', from, to, names: batchNames.length ? batchNames : [names[0]],
-      known: known.slice(i * 1000, (i + 1) * 1000),
-    }));
-    calendars = calendars ? calendars.filter(cal => result.calendars.includes(cal)) : result.calendars;
-    for (const event of result.events) events.set(eventKey(event), event);
-  }
-  return { calendars, events: [...events.values()] };
-}
-
-function applyImport({ calendars, events }, range, workplaces, now) {
-  const incoming = new Map(events.map(event => [eventKey(event), event]));
-  const checked = new Set(calendars);
-  const firstDay = ymd(range.from);
-  const ignoredEvents = state.ignoredEvents.filter(event => event.date >= firstDay);
-  const ignored = new Set(ignoredEvents.map(eventKey));
-  const matchedWorkplace = title => {
-    const normalized = normalizeName(title);
-    return workplaces.find(wp => normalized.includes(wp.name))?.id;
-  };
-  const sourceOf = ({ cal, id, title, start, end }, workplaceId) => {
-    const begins = new Date(start), ends = new Date(end);
-    return { cal, id, title, workplaceId, date: ymd(begins), start: localTime(begins), end: localTime(ends) };
-  };
-  const times = ['date', 'start', 'end'];
-  const counts = { added: 0, updated: 0, removed: 0 };
-  const shifts = [];
-
-  for (const shift of state.shifts) {
-    const old = shift.source;
-    if (!old) { shifts.push(shift); continue; }
-    const key = eventKey(old);
-    const event = incoming.get(key);
-    incoming.delete(key);
-    const wpId = event && matchedWorkplace(event.title);
-    if (!event || (!wpId && event.title !== old.title)) {
-      if (checked.has(old.cal) && old.date >= range.firstInterior && old.date < range.lastDay &&
-          localDate(shift.date, toMin(shift.start)) > now) counts.removed++;
-      else shifts.push(shift);
-      continue;
-    }
-    const source = sourceOf(event, wpId ?? old.workplaceId);
-    const next = { ...shift, source };
-    if (times.every(field => shift[field] === old[field])) {
-      for (const field of times) next[field] = source[field];
-    }
-    if (shift.workplaceId === old.workplaceId) next.workplaceId = source.workplaceId;
-    if ([...times, 'title', 'workplaceId'].some(field => old[field] !== source[field])) counts.updated++;
-    shifts.push(next);
-  }
-
-  for (const [key, event] of incoming) {
-    const wpId = matchedWorkplace(event.title);
-    if (ignored.has(key) || !wpId) continue;
-    const source = sourceOf(event, wpId);
-    const start = Date.parse(event.start), end = Date.parse(event.end);
-    const overlaps = shifts.some(shift => {
-      if (shift.workplaceId !== wpId) return false;
-      const [a, b] = span(shift);
-      return overlap(start, end, +localDate(shift.date, a), +localDate(shift.date, b)) > 0;
-    });
-    if (overlaps) {
-      ignoredEvents.push({ cal: source.cal, id: source.id, date: source.date });
-      continue;
-    }
-    const template = getWp(wpId)?.templates?.find(t => t.start === source.start && t.end === source.end);
-    const { date, start: startsAt, end: endsAt } = source;
-    shifts.push({ id: uid(), workplaceId: wpId, date, start: startsAt, end: endsAt, break: template?.break ?? 0,
-      memo: '', dirty: false, gcalId: null, gcalCal: null, source });
-    counts.added++;
-  }
-  save({ ...state, shifts, ignoredEvents, settings: { ...state.settings, lastImport: now.toISOString() } });
-  return counts;
-}
-
-async function importEvents({ manual = false } = {}) {
-  if (!state.settings.importEvents || importing || syncing || pairing) return;
-  if (!canSync() || !navigator.onLine) {
-    if (manual) toast(canSync() ? 'オフラインのため取り込めません' : 'Googleカレンダーに接続すると予定を取り込めます');
-    return;
-  }
-  const lastSuccess = Date.parse(state.settings.lastImport) || -Infinity;
-  if (!manual && Date.now() - Math.max(lastImportAttempt, lastSuccess) < 5 * 60_000) return;
-  const workplaces = state.workplaces.map(wp => ({ id: wp.id, name: normalizeName(wp.name), original: wp.name }))
-    .filter(wp => wp.name).sort((a, b) => b.name.length - a.name.length);
-  if (!workplaces.length) {
-    if (manual) toast('新しい予定はありませんでした');
-    return;
-  }
-  const activeState = state;
-  const revision = stateRevision;
-  const connection = relay;
-  const credential = token;
-  const current = () => state === activeState && stateRevision === revision && state.settings.importEvents &&
-    relay === connection && (connection || (token === credential && tokenValid())) && !syncing && !pairing;
-  const range = importRange(new Date());
-  const request = {
-    from: range.from.toISOString(),
-    to: range.to.toISOString(),
-    names: [...new Set(workplaces.map(wp => wp.original))],
-    known: state.shifts.flatMap(s => s.source ? [{ cal: s.source.cal, id: s.source.id }] : []),
-  };
-  const read = value => {
-    if (!current()) throw new Error('取り込み中に設定が変わりました');
-    return connection ? relayRequest(connection, value, { clearExpired: false })
-      : gapi('GET', value, undefined, { clearExpired: false });
-  };
-  importing = true;
-  lastImportAttempt = Date.now();
-  if (view.tab === 'settings') renderImportStatus();
-  try {
-    const result = connection ? await readRelayImport(read, request) : validateImport(await readDirectImport(read, request));
-    if (!current()) return;
-    importUpdateNeeded = null;
-    const { added, updated, removed } = applyImport(result, range, workplaces, new Date());
-    if (added || updated || removed) {
-      toast([
-        added && `Googleカレンダーから ${added}件取り込みました`,
-        updated && `更新 ${updated}件`,
-        removed && `取り消し ${removed}件`,
-      ].filter(Boolean).join('・'));
-    } else if (manual) toast('新しい予定はありませんでした');
-  } catch (e) {
-    if (!current()) return;
-    if (connection && e.status === 400 && e.message === '不明な操作です') {
-      importUpdateNeeded = connection;
-      if (manual) toast(IMPORT_UPDATE_MESSAGE);
-    } else if (manual) toast(`取り込めませんでした: ${e.message}`);
-  } finally {
-    importing = false;
-    if (view.tab === 'settings') renderImportStatus();
-    else render();
-    if (pendingImport) runPendingImport();
-  }
-}
-
-function runPendingImport() {
-  if (importing || syncing || pairing) return;
-  const manual = pendingImport === state;
-  pendingImport = null;
-  return importEvents({ manual });
-}
-
-function setImportEvents(enabled) {
-  state.settings.importEvents = enabled;
-  if (enabled) pendingImport = state;
-  else {
-    pendingImport = null;
-    const count = state.shifts.filter(s => s.source).length;
-    if (count && confirm(`取り込んだシフト ${count} 件をアプリから消しますか？（「キャンセル」で残ります。どちらでも Google の予定は消えません）`)) {
-      state.shifts = state.shifts.filter(s => !s.source);
-    }
-  }
-  save();
-  render();
-  if (enabled) return runPendingImport();
 }
 
 /* ---------- .ics 書き出し ---------- */
@@ -1440,7 +1170,6 @@ $('#view-settings').addEventListener('click', e => {
       disableRelay(); render(); toast('ずっと自動で同期する設定をオフにしました'); break;
     case 'syncMonth': requestSync('month'); break;
     case 'syncAll': requestSync('all'); break;
-    case 'importNow': return importEvents({ manual: true });
     case 'install':
       if (installPrompt) { installPrompt.prompt(); installPrompt.userChoice.finally(() => { installPrompt = null; renderSettings(); }); }
       break;
@@ -1488,15 +1217,14 @@ $('#view-settings').addEventListener('change', e => {
     renderSettings();
   }
   else if (t.id === 'autoSync') { state.settings.autoSync = t.checked; save(); maybeAutoSync(); }
-  else if (t.id === 'importEvents') return setImportEvents(t.checked);
   else if (t.id === 'calSelect') {
     const st = state.settings;
     if (t.value === st.calendarId) return;
-    if (state.shifts.some(s => !s.source && s.gcalId) &&
+    if (state.shifts.some(s => s.gcalId) &&
         !confirm('同期先を変えると、同期済みの予定は元のカレンダーから削除され、新しいカレンダーに作り直されます。よろしいですか？')) {
       t.value = st.calendarId; return;
     }
-    state.shifts.forEach(s => { if (!s.source && s.gcalId) detachEvent(s); });
+    state.shifts.forEach(s => { if (s.gcalId) detachEvent(s); });
     st.calendarId = t.value;
     st.calendarName = calendars?.find(c => c.id === t.value)?.name || t.value;
     save(); maybeAutoSync(); renderSettings();
@@ -1509,6 +1237,7 @@ $('#view-settings').addEventListener('change', e => {
       if (!confirm(`勤務先 ${s.workplaces.length} 件・シフト ${s.shifts.length} 件で今のデータを上書きします。よろしいですか？`)) return;
       const d = defaultState();
       state = { ...d, ...s, settings: { ...d.settings, ...(s.settings || {}), clientId: s.settings?.clientId || state.settings.clientId } };
+      cleanUpImportedShifts(state);
       if (relay) Object.assign(state.settings, { relayUrl: relay.url, everConnected: true });
       $('#view-settings').replaceChildren();
       save(); render(); toast('復元しました');
@@ -1541,9 +1270,9 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 // アプリに戻ってきたとき：日付が変わっていたら「今日」を更新、未同期があれば同期
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { render(); maybeAutoSync(); runPendingImport(); }
+  if (document.visibilityState === 'visible') { render(); maybeAutoSync(); }
 });
-window.addEventListener('online', () => { maybeAutoSync(); runPendingImport(); });
+window.addEventListener('online', () => maybeAutoSync());
 
 /* ---------- 起動 ---------- */
 const afterAuth = handleAuthRedirect();
@@ -1552,4 +1281,3 @@ if (afterAuth === 'connect') { toast('Googleカレンダーに接続しました
 else if (afterAuth === 'pair') pairRelay();
 else if (afterAuth) requestSync(afterAuth);
 else maybeAutoSync();
-runPendingImport();
