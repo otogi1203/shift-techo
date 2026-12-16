@@ -233,9 +233,6 @@ function renderCalendar() {
 
 function renderPay() {
   const sum = summarize(shiftsInMonth(view.y, view.m));
-  const months = Array.from({ length: 12 }, (_, i) => summarize(shiftsInMonth(view.y, i)).total);
-  const ytotal = months.reduce((a, b) => a + b, 0);
-  const max = Math.max(...months, 1);
 
   const wpCards = [...sum.byWp.entries()].map(([id, w]) => {
     const wp = getWp(id);
@@ -259,15 +256,6 @@ function renderPay() {
       <div class="meta"><span>出勤 ${sum.days.size}日</span><span>勤務 ${hrs(sum.work)}</span>${sum.night ? `<span>深夜 ${hrs(sum.night)}</span>` : ''}</div>
     </section>
     ${wpCards || '<p class="empty">この月のシフトはまだありません</p>'}
-    <section class="card">
-      <div class="card-head"><h2>${view.y}年の推移</h2><span class="small muted">累計 <b class="ok">${yen(ytotal)}</b></span></div>
-      <div class="year-bars">${months.map((v, i) => `
-        <button class="ybar${i === view.m ? ' cur' : ''}" data-month="${i}">
-          <span>${i + 1}月</span>
-          <span class="track"><span class="fill" style="width:${(v / max * 100).toFixed(1)}%"></span></span>
-          <span class="v">${v ? yen(v) : '—'}</span>
-        </button>`).join('')}</div>
-    </section>
     <p class="hint center">※ 税金・社会保険料を引く前の概算です。深夜（22時〜翌5時）は勤務先ごとの割増率で計算しています。</p>`;
 }
 
@@ -1416,11 +1404,6 @@ $('#calendarGrid').addEventListener('touchend', e => {
   const dx = t.clientX - touch.x, dy = t.clientY - touch.y;
   touch = null;
   if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) shiftMonth(dx < 0 ? 1 : -1);
-});
-
-$('#view-pay').addEventListener('click', e => {
-  const b = e.target.closest('[data-month]');
-  if (b) { view.m = +b.dataset.month; render(); }
 });
 
 $('#syncBanner').addEventListener('click', e => {
