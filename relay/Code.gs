@@ -1,13 +1,13 @@
 /**
  * シフト手帳の中継プログラム（Google Apps Script）
  *
- * 自分の Google アカウントの中で動き、アプリから届いたシフトをカレンダーに書き込む。
+ * 自分の Google アカウントの中で動き、シフトをカレンダーに書き込み、取り込み対象の予定を読む。
  * ブラウザだけのログインは約1時間で切れるが、この中継は切れないので、ずっと自動で同期できる。
  *
  * 安全のためのしくみ
  * - URL を知っているだけでは使えない。端末ごとの「合鍵」が必要
  * - 合鍵は、この中継の持ち主と同じ Google アカウントでログインした端末にだけ渡す
- * - できるのは、カレンダー名の一覧取得と、シフト手帳が作った予定の作成・変更・削除だけ
+ * - できるのは、カレンダー名の一覧取得、取り込み対象の予定の取得、シフト手帳の予定の作成・変更・削除
  */
 
 // アプリで使っている OAuth クライアント ID（別のアプリ向けのログインで合鍵を取られないように照合する）
@@ -44,6 +44,7 @@ function handle(req) {
   switch (req.action) {
     case 'unpair': removeKey(req.key); return null;
     case 'calendars': return listCalendars();
+    case 'find': return findEvents(req);
     case 'ops':
       if (!Array.isArray(req.ops) || req.ops.length > MAX_OPS) throw fail(400, '件数が正しくありません');
       return req.ops.map(runOp);
@@ -106,6 +107,64 @@ function listCalendars() {
     pageToken = page.nextPageToken;
   } while (pageToken);
   return calendars;
+}
+
+const DAY_MS = 86_400_000;
+const IMPORT_FIELDS = 'nextPageToken,items(id,summary,start/dateTime,end/dateTime,status,eventType,iCalUID,extendedProperties/private,attendees(self,responseStatus))';
+const normalizeName = name => name.normalize('NFKC').toLowerCase().replace(/\s/g, '');
+const eventKey = (cal, id) => JSON.stringify([cal, id]);
+
+function isoTime(value) {
+  const parts = typeof value === 'string' &&
+    /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:[0-5]\d)$/.exec(value);
+  if (!parts) return NaN;
+  const day = new Date(parts[1]);
+  return Number.isFinite(+day) && day.toISOString().slice(0, 10) === parts[1] ? Date.parse(value) : NaN;
+}
+
+function findEvents({ names, known, from, to }) {
+  if (!Array.isArray(names) || names.length < 1 || names.length > 50 ||
+      names.some(name => typeof name !== 'string' || name.length > 100 || !normalizeName(name))) {
+    throw fail(400, '勤務先の名前が正しくありません');
+  }
+  if (!Array.isArray(known) || known.length > 1000 || known.some(event =>
+    typeof event?.cal !== 'string' || !event.cal.trim() || typeof event.id !== 'string' || !event.id.trim())) {
+    throw fail(400, '取り込み済みの予定が正しくありません');
+  }
+  const lower = isoTime(from), upper = isoTime(to);
+  const duration = upper - lower;
+  if (!(duration > 0 && duration <= 400 * DAY_MS)) throw fail(400, '取り込み期間が正しくありません');
+  const normalized = names.map(normalizeName);
+  const knownKeys = new Set(known.map(({ cal, id }) => eventKey(cal, id)));
+  const calendars = listCalendars().map(c => c.primary ? 'primary' : c.id);
+  const events = [];
+  for (const cal of calendars) {
+    let pageToken;
+    do {
+      const page = Calendar.Events.list(cal, {
+        timeMin: from, timeMax: to, singleEvents: true, fields: IMPORT_FIELDS, pageToken,
+      });
+      for (const event of page.items || []) {
+        const start = event.start?.dateTime;
+        const end = event.end?.dateTime;
+        const begins = Date.parse(start);
+        const duration = Date.parse(end) - begins;
+        if (typeof start !== 'string' || typeof end !== 'string' || !(duration > 0 && duration < DAY_MS) ||
+            begins < lower || begins >= upper ||
+            event.status === 'cancelled' || (event.eventType ?? 'default') !== 'default' ||
+            Object.prototype.hasOwnProperty.call(event.extendedProperties?.private || {}, 'shiftTechoId') ||
+            event.iCalUID?.endsWith('@shift-techo') ||
+            event.attendees?.some(a => a.self && a.responseStatus === 'declined')) continue;
+        const title = event.summary || '';
+        const name = normalizeName(title);
+        if (knownKeys.has(eventKey(cal, event.id)) || normalized.some(n => name.includes(n))) {
+          events.push({ cal, id: event.id, title, start, end });
+        }
+      }
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+  }
+  return { calendars, events };
 }
 
 // 1件の失敗でほかを止めないよう、結果は1件ずつ返す

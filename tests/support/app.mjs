@@ -12,6 +12,7 @@ export const shift = (id = 'local1') => ({
 
 export function createApp({ fetch, shifts = [shift()], key, direct = false,
   storage = new Map(), themeReadFails = false, standalone = true,
+  Date: Clock = Date, confirm = () => true, FormData: Form = FormData,
 } = {}) {
   const values = storage;
   if (!values.has('shift-techo-v1')) values.set('shift-techo-v1', JSON.stringify({
@@ -19,7 +20,9 @@ export function createApp({ fetch, shifts = [shift()], key, direct = false,
     settings: { relayUrl, autoSync: false },
   }));
   if (key) values.set('shift-techo-relay', JSON.stringify({ url: relayUrl, key }));
-  if (direct) values.set('shift-techo-token', JSON.stringify({ v: 'test-token', exp: Date.now() + 3_600_000 }));
+  if (direct) values.set('shift-techo-token', JSON.stringify({ v: 'test-token', exp: Clock.now() + 3_600_000 }));
+  const documentEvents = new Map();
+  const windowEvents = new Map();
   const elements = new Map();
   function querySelector(selector) {
     if (!elements.has(selector)) {
@@ -34,15 +37,16 @@ export function createApp({ fetch, shifts = [shift()], key, direct = false,
     return elements.get(selector);
   }
   const context = createContext({
-    console, fetch, crypto: webcrypto,
+    console, fetch, crypto: webcrypto, Date: Clock, FormData: Form, URLSearchParams,
     location: new URL('http://localhost:8797/'),
     navigator: { onLine: true },
-    confirm: () => true,
+    confirm,
     document: {
-      addEventListener() {}, querySelector, querySelectorAll: () => [],
-      documentElement: { dataset: {} },
+      addEventListener: (type, callback) => documentEvents.set(type, callback),
+      querySelector, querySelectorAll: () => [],
+      documentElement: { dataset: {} }, body: { style: {} },
     },
-    window: { addEventListener() {} },
+    window: { addEventListener: (type, callback) => windowEvents.set(type, callback) },
     matchMedia: () => ({ matches: standalone }),
     localStorage: {
       getItem(key) {
@@ -60,6 +64,8 @@ export function createApp({ fetch, shifts = [shift()], key, direct = false,
   return {
     run,
     element: querySelector,
+    emitDocument: type => documentEvents.get(type)?.(),
+    emitWindow: type => windowEvents.get(type)?.(),
     saved: () => JSON.parse(values.get('shift-techo-v1')),
     savedRelay: () => JSON.parse(values.get('shift-techo-relay') || 'null'),
   };

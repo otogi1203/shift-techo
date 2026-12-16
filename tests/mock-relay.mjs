@@ -10,7 +10,7 @@ export function calendarError(code, message) {
   return Object.assign(new Error(message), { details: { code } });
 }
 
-export function createRelay() {
+export function createRelay({ pageSize = Infinity } = {}) {
   const properties = new Map();
   const events = new Map();
   const ownerId = 'mock-owner';
@@ -28,6 +28,11 @@ export function createRelay() {
   function writeEvent(event, cal, id) {
     events.set(eventKey(cal, id), JSON.parse(JSON.stringify({ ...event, id })));
     return readEvent(cal, id);
+  }
+  function page(items, pageToken) {
+    const offset = Number(pageToken || 0);
+    const next = offset + pageSize;
+    return { items: items.slice(offset, next), ...(next < items.length ? { nextPageToken: String(next) } : {}) };
   }
 
   const postText = contents => context.doPost({ postData: { contents } }).body;
@@ -57,9 +62,9 @@ export function createRelay() {
     },
     Calendar: {
       Calendars: { get: id => ({ id: id === 'primary' ? ownerId : id }) },
-      CalendarList: { list: ({ minAccessRole }) => ({
-        items: calendarList.filter(c => minAccessRole !== 'writer' || ['owner', 'writer'].includes(c.accessRole)),
-      }) },
+      CalendarList: { list: ({ minAccessRole, pageToken }) => page(
+        calendarList.filter(c => minAccessRole !== 'writer' || ['owner', 'writer'].includes(c.accessRole)), pageToken,
+      ) },
       Events: {
         get: readEvent,
         insert(event, cal) {
@@ -75,13 +80,19 @@ export function createRelay() {
           readEvent(cal, id);
           events.delete(eventKey(cal, id));
         },
-        list(cal, { privateExtendedProperty }) {
-          const shiftId = privateExtendedProperty.slice('shiftTechoId='.length);
-          const items = [...events.entries()]
-            .filter(([key, e]) => key === eventKey(cal, e.id) && e.status !== 'cancelled' &&
-              e.extendedProperties?.private?.shiftTechoId === shiftId)
+        list(cal, { privateExtendedProperty, timeMin, timeMax, pageToken }) {
+          let items = [...events.entries()]
+            .filter(([key, e]) => key === eventKey(cal, e.id))
             .map(([, e]) => structuredClone(e));
-          return { items };
+          if (privateExtendedProperty) {
+            const shiftId = privateExtendedProperty.slice('shiftTechoId='.length);
+            items = items.filter(e => e.status !== 'cancelled' && e.extendedProperties?.private?.shiftTechoId === shiftId);
+          }
+          if (timeMin && timeMax) {
+            items = items.filter(e => Date.parse(e.end?.dateTime || e.end?.date) > Date.parse(timeMin) &&
+              Date.parse(e.start?.dateTime || e.start?.date) < Date.parse(timeMax));
+          }
+          return page(items, pageToken);
         },
       },
     },
@@ -115,7 +126,7 @@ export function createRelay() {
     post: request => JSON.parse(postText(JSON.stringify(request))),
     properties,
     calendar: context.Calendar,
-    seedEvent: (cal, event) => writeEvent(event, cal, event.id),
+    seedEvent: (cal, event) => writeEvent(event, cal, event.id || randomUUID().replaceAll('-', '')),
     events: () => [...events.entries()].map(([key, event]) => ({ cal: JSON.parse(key)[0], ...structuredClone(event) })),
   };
 }
@@ -124,12 +135,29 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const relay = createRelay();
   createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
-    if (req.method === 'POST' && req.url === '/') {
+    if (req.method === 'OPTIONS' && req.url === '/__events') {
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.writeHead(204).end();
+    } else if (req.method === 'POST' && ['/', '/__events'].includes(req.url)) {
       req.setEncoding('utf8');
       let body = '';
       for await (const chunk of req) body += chunk;
       res.setHeader('Content-Type', 'application/json');
-      res.end(relay.postText(body));
+      if (req.url === '/') {
+        res.end(relay.postText(body));
+      } else {
+        try {
+          const { cal, event } = JSON.parse(body);
+          if (typeof cal !== 'string' || !cal.trim() || !event || typeof event !== 'object' ||
+              Array.isArray(event) || (event.id !== undefined && (typeof event.id !== 'string' || !event.id.trim()))) {
+            throw new Error('形式が正しくありません');
+          }
+          res.writeHead(201).end(JSON.stringify(relay.seedEvent(cal, event)));
+        } catch {
+          res.writeHead(400).end(JSON.stringify({ message: 'カレンダーまたは予定が正しくありません' }));
+        }
+      }
     } else if (req.method === 'GET' && req.url === '/__events') {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(relay.events()));
