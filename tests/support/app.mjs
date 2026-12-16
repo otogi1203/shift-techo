@@ -1,0 +1,66 @@
+import { webcrypto } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createContext, runInContext } from 'node:vm';
+
+const html = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../../app.js', import.meta.url), 'utf8');
+const bootstrap = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+export const relayUrl = 'http://localhost:8798/';
+export const shift = (id = 'local1') => ({
+  id, date: '2026-12-16', start: '09:00', end: '15:00', break: 45, memo: '', dirty: true,
+});
+
+export function createApp({ fetch, shifts = [shift()], key, direct = false,
+  storage = new Map(), themeReadFails = false, standalone = true,
+} = {}) {
+  const values = storage;
+  if (!values.has('shift-techo-v1')) values.set('shift-techo-v1', JSON.stringify({
+    shifts,
+    settings: { relayUrl, autoSync: false },
+  }));
+  if (key) values.set('shift-techo-relay', JSON.stringify({ url: relayUrl, key }));
+  if (direct) values.set('shift-techo-token', JSON.stringify({ v: 'test-token', exp: Date.now() + 3_600_000 }));
+  const elements = new Map();
+  function querySelector(selector) {
+    if (!elements.has(selector)) {
+      const listeners = new Map();
+      elements.set(selector, {
+        addEventListener: (type, callback) => listeners.set(type, callback),
+        emit: (type, event) => listeners.get(type)?.(event),
+        replaceChildren() { this.innerHTML = ''; },
+        classList: { add() {}, remove() {} },
+      });
+    }
+    return elements.get(selector);
+  }
+  const context = createContext({
+    console, fetch, crypto: webcrypto,
+    location: new URL('http://localhost:8797/'),
+    navigator: { onLine: true },
+    confirm: () => true,
+    document: {
+      addEventListener() {}, querySelector, querySelectorAll: () => [],
+      documentElement: { dataset: {} },
+    },
+    window: { addEventListener() {} },
+    matchMedia: () => ({ matches: standalone }),
+    localStorage: {
+      getItem(key) {
+        if (themeReadFails && key === 'shift-techo-theme') throw new Error('読み取り不可');
+        return values.get(key) ?? null;
+      },
+      setItem: (key, value) => values.set(key, value),
+      removeItem: key => values.delete(key),
+    },
+    setTimeout() {}, clearTimeout() {},
+  });
+  const run = code => runInContext(code, context, { filename: 'app.js' });
+  runInContext(bootstrap, context, { filename: 'index.html' });
+  run(source);
+  return {
+    run,
+    element: querySelector,
+    saved: () => JSON.parse(values.get('shift-techo-v1')),
+    savedRelay: () => JSON.parse(values.get('shift-techo-relay') || 'null'),
+  };
+}

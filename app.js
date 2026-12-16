@@ -16,17 +16,17 @@ const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
 
 // Googleカレンダーの予定色（colorId と色）。勤務先の色はこの中から選ぶので、同期後も同じ色になる
 const GCOLORS = [
-  { id: '11', hex: '#d50000', name: 'トマト' },
-  { id: '4',  hex: '#e67c73', name: 'フラミンゴ' },
-  { id: '6',  hex: '#f4511e', name: 'ミカン' },
-  { id: '5',  hex: '#f6bf26', name: 'バナナ' },
-  { id: '2',  hex: '#33b679', name: 'セージ' },
-  { id: '10', hex: '#0b8043', name: 'バジル' },
-  { id: '7',  hex: '#039be5', name: 'ピーコック' },
-  { id: '9',  hex: '#3f51b5', name: 'ブルーベリー' },
-  { id: '1',  hex: '#7986cb', name: 'ラベンダー' },
-  { id: '3',  hex: '#8e24aa', name: 'ブドウ' },
-  { id: '8',  hex: '#616161', name: 'グラファイト' },
+  { id: '11', hex: '#d50000', soft: '#ff8a80', name: 'トマト' },
+  { id: '4',  hex: '#e67c73', soft: '#f7b5ae', name: 'フラミンゴ' },
+  { id: '6',  hex: '#f4511e', soft: '#ff9d76', name: 'ミカン' },
+  { id: '5',  hex: '#f6bf26', soft: '#ffd766', name: 'バナナ' },
+  { id: '2',  hex: '#33b679', soft: '#8ddcb0', name: 'セージ' },
+  { id: '10', hex: '#0b8043', soft: '#5fbf8f', name: 'バジル' },
+  { id: '7',  hex: '#039be5', soft: '#8ecbff', name: 'ピーコック' },
+  { id: '9',  hex: '#3f51b5', soft: '#a3b2ff', name: 'ブルーベリー' },
+  { id: '1',  hex: '#7986cb', soft: '#cfd3fa', name: 'ラベンダー' },
+  { id: '3',  hex: '#8e24aa', soft: '#dba0ec', name: 'ブドウ' },
+  { id: '8',  hex: '#616161', soft: '#c3c9cc', name: 'グラファイト' },
 ];
 
 /* ---------- 小物 ---------- */
@@ -42,12 +42,8 @@ const yen = n => '¥' + Math.round(n).toLocaleString('ja-JP');
 const hrs = min => { const h = Math.floor(min / 60), m = Math.round(min % 60); return m ? (h ? `${h}時間${m}分` : `${m}分`) : `${h}時間`; };
 const hrsShort = min => `${(min / 60).toFixed(1).replace(/\.0$/, '')}h`;
 const getWp = id => state.workplaces.find(w => w.id === id);
-const colorOf = wp => (GCOLORS.find(c => c.id === wp?.colorId) || GCOLORS[10]).hex;
-function textOn(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  const lum = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
-  return lum > 160 ? '#1d1d1d' : '#fff';
-}
+const colorOf = wp => GCOLORS.find(c => c.id === wp?.colorId) || GCOLORS[10];
+const shiftColors = ({ hex, soft }) => `--shift-hex:${hex};--shift-soft:${soft}`;
 
 /* ---------- 保存 ---------- */
 function defaultState() {
@@ -171,7 +167,11 @@ const view = { y: new Date().getFullYear(), m: new Date().getMonth(), tab: 'cale
 function render() {
   const tab = view.tab;
   for (const t of ['calendar', 'pay', 'settings']) $(`#view-${t}`).hidden = t !== tab;
-  document.querySelectorAll('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tabbar button').forEach(b => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-current', active ? 'page' : 'false');
+  });
   $('#monthNav').hidden = tab === 'settings';
   $('#pageTitle').hidden = tab !== 'settings';
   $('#todayBtn').hidden = tab === 'settings';
@@ -184,7 +184,7 @@ function render() {
 
 function chip(s) {
   const c = colorOf(getWp(s.workplaceId));
-  return `<span class="chip" style="background:${c};color:${textOn(c)}">${fmtT(s.start)}</span>`;
+  return `<span class="chip" style="--shift-soft:${c.soft}">${fmtT(s.start)}</span>`;
 }
 
 function renderCalendar() {
@@ -201,7 +201,7 @@ function renderCalendar() {
     if (d.getMonth() !== view.m) cls.push('out');
     if (key === today) cls.push('today');
     const label = `${d.getMonth() + 1}月${d.getDate()}日 シフト${list.length}件`;
-    html += `<button class="${cls.join(' ')}" data-date="${key}" aria-label="${label}">
+    html += `<button class="${cls.join(' ')}" data-date="${key}" aria-label="${label}"${key === today ? ' aria-current="date"' : ''}>
       <span class="dnum">${d.getDate()}</span>
       ${list.slice(0, 3).map(chip).join('')}
       ${list.length > 3 ? `<span class="more">+${list.length - 3}</span>` : ''}
@@ -211,9 +211,11 @@ function renderCalendar() {
 
   const sum = summarize(shiftsInMonth(view.y, view.m));
   $('#calSummary').innerHTML = `
-    <div class="stat"><div class="label">出勤</div><div class="value">${sum.days.size}日</div></div>
-    <div class="stat"><div class="label">勤務時間</div><div class="value">${hrsShort(sum.work)}</div></div>
-    <div class="stat"><div class="label">見込み給料</div><div class="value">${yen(sum.total)}</div></div>`;
+    <div class="stat estimate"><div class="label">見込み給料</div><div class="value">${yen(sum.total)}</div></div>
+    <div class="stat-details">
+      <div class="stat"><div class="label">出勤</div><div class="value">${sum.days.size}日</div></div>
+      <div class="stat"><div class="label">勤務時間</div><div class="value">${hrsShort(sum.work)}</div></div>
+    </div>`;
 }
 
 function renderPay() {
@@ -225,7 +227,7 @@ function renderPay() {
   const wpCards = [...sum.byWp.entries()].map(([id, w]) => {
     const wp = getWp(id);
     return `<section class="card">
-      <div class="wp-pay-head"><span class="dot" style="background:${colorOf(wp)}"></span>
+      <div class="wp-pay-head"><span class="dot" style="${shiftColors(colorOf(wp))}"></span>
         <h2>${esc(wp?.name ?? '削除された勤務先')}</h2><span class="muted small">時給 ${yen(wp?.wage || 0)}</span></div>
       <dl class="kv">
         <dt>出勤</dt><dd>${w.days.size}日（${w.count}回）</dd>
@@ -292,10 +294,23 @@ function renderSettings() {
 
   $('#view-settings').innerHTML = `${installCard}
   <section class="card">
+    <h2 id="themeLabel">テーマ</h2>
+    <div class="theme-options" role="radiogroup" aria-labelledby="themeLabel">
+      ${themes.map(({ id, name }) => `<label class="theme-option">
+        <input type="radio" name="theme" value="${id}" ${id === document.documentElement.dataset.theme ? 'checked' : ''}>
+        <span class="theme-choice">
+          <span class="theme-sample" data-theme="${id}" aria-hidden="true"></span>
+          <span>${name}</span>
+          <span class="theme-check" aria-hidden="true">✓</span>
+        </span>
+      </label>`).join('')}
+    </div>
+  </section>
+  <section class="card">
     <div class="card-head"><h2>勤務先</h2><button class="btn small" data-act="addWp">＋ 追加</button></div>
     <ul class="wp-list">${state.workplaces.map(wp => `
       <li><button data-act="editWp" data-id="${wp.id}">
-        <span class="dot" style="background:${colorOf(wp)}"></span>
+        <span class="dot" style="${shiftColors(colorOf(wp))}"></span>
         <span class="wp-name">${esc(wp.name)}</span>
         <span class="muted small">時給 ${yen(wp.wage)}</span><span class="chev">›</span>
       </button></li>`).join('') || '<li class="empty">まだ登録されていません</li>'}
@@ -395,7 +410,7 @@ function shiftRow(s) {
   const sync = state.settings.everConnected
     ? (s.dirty ? '<span class="badge">未同期</span>' : '<span class="badge ok">同期済</span>') : '';
   return `<li><button class="shift-row" data-act="edit" data-id="${s.id}">
-    <span class="bar" style="background:${colorOf(wp)}"></span>
+    <span class="bar" style="${shiftColors(colorOf(wp))}"></span>
     <span class="main">
       <span class="line1"><span class="time">${fmtT(s.start)} – ${b >= 1440 ? '翌' : ''}${fmtT(s.end)}</span>${sync}</span>
       <span class="meta">${esc(wp?.name || '—')} · ${hrs(c.work)}${s.break ? `（休憩${s.break}分）` : ''}${s.memo ? ' · ' + esc(s.memo) : ''}</span>
@@ -409,11 +424,11 @@ function openDay(date) {
   const list = shiftsOn(date);
   const addHtml = state.workplaces.length
     ? state.workplaces.map(wp => {
-        const c = colorOf(wp);
+        const colors = shiftColors(colorOf(wp));
         return `<div class="tpl-group">
-          <div class="wp-label"><span class="dot" style="background:${c}"></span>${esc(wp.name)}</div>
+          <div class="wp-label"><span class="dot" style="${colors}"></span>${esc(wp.name)}</div>
           <div class="tpl-btns">
-            ${wp.templates.map(t => `<button class="tpl" style="border-color:${c}" data-act="tpl" data-wp="${wp.id}" data-tpl="${t.id}">${esc(t.label)}<small>${fmtT(t.start)}–${fmtT(t.end)}</small></button>`).join('')}
+            ${wp.templates.map(t => `<button class="tpl tpl-colored" style="${colors}" data-act="tpl" data-wp="${wp.id}" data-tpl="${t.id}">${esc(t.label)}<small>${fmtT(t.start)}–${fmtT(t.end)}</small></button>`).join('')}
             <button class="tpl ghost" data-act="custom" data-wp="${wp.id}">＋ 時間を指定</button>
           </div></div>`;
       }).join('')
@@ -533,7 +548,7 @@ function openWpForm(id) {
         <div class="field">色（Googleカレンダーの予定色と同じ）
           <div class="swatches">${GCOLORS.map(c => `<label class="swatch" title="${c.name}">
             <input type="radio" name="colorId" value="${c.id}" ${c.id === w.colorId ? 'checked' : ''} aria-label="${c.name}">
-            <span style="background:${c.hex}"></span></label>`).join('')}</div>
+            <span style="${shiftColors(c)}"></span></label>`).join('')}</div>
         </div>
         <div class="row2">
           <label class="field">時給（円）<input type="number" name="wage" min="0" step="1" inputmode="numeric" value="${w.wage}"></label>
@@ -1168,8 +1183,18 @@ $('#view-settings').addEventListener('click', e => {
   }
 });
 
+// 入力途中にテーマをタップしても、クライアント ID の変更確定で設定画面を再描画しない。
+$('#view-settings').addEventListener('pointerdown', e => {
+  if (e.target.name === 'theme' && document.activeElement?.id === 'clientId') e.preventDefault();
+});
+
 $('#view-settings').addEventListener('change', e => {
   const t = e.target;
+  if (t.name === 'theme') {
+    const theme = applyTheme(t.value);
+    try { localStorage.setItem(themeKey, theme); } catch {}
+    return;
+  }
   if (t.id === 'clientId') {
     setClientId(t.value);
     renderSettings();

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="ja" data-theme="kirishima-night">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f7f6f2">
+<meta name="theme-color" content="#0d2229">
 <meta name="description" content="バイトのシフト登録・給料計算・Googleカレンダー同期">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -14,6 +14,25 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<script>
+const themes = [
+  { id: 'kirishima-night', name: '霧島ナイト', background: '#0d2229' },
+  { id: 'night', name: 'ナイト', background: '#141b33' },
+  { id: 'kirishima', name: '霧島', background: '#f7f7fa' },
+];
+const themeKey = 'shift-techo-theme';
+function applyTheme(id) {
+  const theme = themes.find(theme => theme.id === id) || themes[0];
+  document.documentElement.dataset.theme = theme.id;
+  document.querySelector('meta[name="theme-color"]').content = theme.background;
+  return theme.id;
+}
+{
+  let savedTheme;
+  try { savedTheme = localStorage.getItem(themeKey); } catch {}
+  applyTheme(savedTheme);
+}
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
