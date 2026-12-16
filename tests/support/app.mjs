@@ -24,13 +24,32 @@ export function createApp({ fetch, shifts = [shift()], key, direct = false,
   const documentEvents = new Map();
   const windowEvents = new Map();
   const elements = new Map();
+  const document = {
+    addEventListener: (type, callback) => documentEvents.set(type, callback),
+    querySelector, querySelectorAll: () => [],
+    documentElement: { dataset: {} }, body: { style: {} },
+  };
   function querySelector(selector) {
     if (!elements.has(selector)) {
       const listeners = new Map();
+      let value = '';
       elements.set(selector, {
         addEventListener: (type, callback) => listeners.set(type, callback),
         emit: (type, event) => listeners.get(type)?.(event),
         replaceChildren() { this.innerHTML = ''; },
+        get firstElementChild() { return this.innerHTML ? {} : null; },
+        dataset: {},
+        get value() { return value; },
+        set value(next) {
+          if (next !== value) this.selectionStart = this.selectionEnd = next.length;
+          value = next;
+        },
+        focus() { document.activeElement = this; },
+        blur() {
+          if (document.activeElement !== this) return;
+          document.activeElement = document.body;
+          this.emit('blur');
+        },
         classList: { add() {}, remove() {} },
       });
     }
@@ -41,11 +60,7 @@ export function createApp({ fetch, shifts = [shift()], key, direct = false,
     location: new URL('http://localhost:8797/'),
     navigator: { onLine: true },
     confirm,
-    document: {
-      addEventListener: (type, callback) => documentEvents.set(type, callback),
-      querySelector, querySelectorAll: () => [],
-      documentElement: { dataset: {} }, body: { style: {} },
-    },
+    document,
     window: { addEventListener: (type, callback) => windowEvents.set(type, callback) },
     matchMedia: () => ({ matches: standalone }),
     localStorage: {

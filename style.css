@@ -370,6 +370,8 @@ html[data-theme="kirishima"] :is(.dot, .bar, .tpl-colored, .swatch span) { --shi
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; text-align: right; }
 .kv .total { font-weight: 700; color: var(--ink); border-top: 1px solid var(--line); padding-top: 8px; }
+.actual-pay-field { flex-direction: row; align-items: center; gap: 8px; font-size: 1rem; }
+.field.actual-pay-field input[type=text] { font-size: max(16px, 1rem); font-variant-numeric: tabular-nums; }
 
 /* ---------- トースト ---------- */
 .toast {

@@ -52,6 +52,7 @@ function defaultState() {
     shifts: [],          // {id, date, workplaceId, start, end, break, memo, dirty, gcalId, gcalCal, gcalNew, source}
     pendingDeletes: [],  // Googleカレンダー側でまだ消していない予定 {cal, id}
     ignoredEvents: [],   // 取り込み対象から外した予定 {cal, id, date}
+    actualPay: {},       // 働いた月（YYYY-MM）ごとの実際の給料（円）
     settings: {
       clientId: '',
       relayUrl: '',
@@ -87,10 +88,30 @@ function load() {
 }
 let state = load();
 let stateRevision = 0;
-function save(next = state) {
+function persist(next) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+}
+function save(next = state) {
+  persist(next);
   stateRevision++;
   state = next;
+}
+
+function saveActualPay(month, raw) {
+  const digits = raw.replace(/[０-９]/g, c => String(c.charCodeAt(0) - '０'.charCodeAt(0)))
+    .replace(/[\s,，¥￥円]/g, '');
+  if (!/^[0-9]{0,9}$/.test(digits)) return;
+
+  const actualPay = { ...state.actualPay };
+  if (digits) actualPay[month] = Number(digits);
+  else delete actualPay[month];
+  // 給料の記録は進行中の同期や取り込みに影響させない。
+  persist({ ...state, actualPay });
+  state.actualPay = actualPay;
+}
+
+function actualPayText(month) {
+  return state.actualPay?.[month]?.toLocaleString('ja-JP') ?? '';
 }
 
 /* ---------- 計算 ---------- */
@@ -232,6 +253,39 @@ function renderCalendar() {
 }
 
 function renderPay() {
+  const payView = $('#view-pay');
+  if (!payView.firstElementChild) {
+    payView.innerHTML = `
+      <div id="payEstimate"></div>
+      <section class="card">
+        <h2 id="actualPayHeading">給料実績</h2>
+        <div class="field actual-pay-field">
+          <span aria-hidden="true">¥</span>
+          <input id="actualPay" type="text" inputmode="numeric" aria-labelledby="actualPayHeading">
+        </div>
+      </section>
+      <p class="hint center">※ 見込み給料は、税金・社会保険料を引く前の概算です。深夜（22時〜翌5時）は勤務先ごとの割増率で計算しています。</p>`;
+
+    const input = $('#actualPay');
+    input.addEventListener('input', () => saveActualPay(input.dataset.month, input.value));
+    input.addEventListener('blur', () => { input.value = actualPayText(input.dataset.month); });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        input.blur();
+      }
+    });
+  }
+
+  // 同じ月の再描画では入力欄をそのまま使い、編集中の文字やカーソルを保つ。
+  const month = `${view.y}-${pad(view.m + 1)}`;
+  const input = $('#actualPay');
+  if (input.dataset.month !== month) {
+    if (document.activeElement === input) input.blur();
+    input.dataset.month = month;
+  }
+  if (document.activeElement !== input) input.value = actualPayText(month);
+
   const sum = summarize(shiftsInMonth(view.y, view.m));
 
   const wpCards = [...sum.byWp.entries()].map(([id, w]) => {
@@ -249,14 +303,13 @@ function renderPay() {
       </dl></section>`;
   }).join('');
 
-  $('#view-pay').innerHTML = `
+  $('#payEstimate').innerHTML = `
     <section class="card pay-hero">
       <div class="label">${view.m + 1}月に働いた分の見込み給料</div>
       <div class="big">${yen(sum.total)}</div>
       <div class="meta"><span>出勤 ${sum.days.size}日</span><span>勤務 ${hrs(sum.work)}</span>${sum.night ? `<span>深夜 ${hrs(sum.night)}</span>` : ''}</div>
     </section>
-    ${wpCards || '<p class="empty">この月のシフトはまだありません</p>'}
-    <p class="hint center">※ 税金・社会保険料を引く前の概算です。深夜（22時〜翌5時）は勤務先ごとの割増率で計算しています。</p>`;
+    ${wpCards || '<p class="empty">この月のシフトはまだありません</p>'}`;
 }
 
 /* ---------- 設定 ---------- */
