@@ -133,7 +133,10 @@ input[type=time], input[type=date] { -webkit-appearance: none; appearance: none;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
 
-main { flex: 1; padding: 0 8px; }
+main { flex: 1; padding: 0 8px; overflow-x: hidden; overflow-x: clip; }
+main.month-swipe { touch-action: pan-y; }
+.month-track { position: relative; }
+.month-neighbor { position: absolute; top: 0; width: 100%; pointer-events: none; }
 
 /* ---------- カレンダー ---------- */
 .weekdays {

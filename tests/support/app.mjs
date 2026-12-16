@@ -13,6 +13,7 @@ export const shift = (id = 'local1') => ({
 export function createApp({ fetch, shifts = [shift()], key, direct = false,
   storage = new Map(), themeReadFails = false, standalone = true,
   Date: Clock = Date, confirm = () => true, FormData: Form = FormData,
+  reducedMotion = true,
 } = {}) {
   const values = storage;
   if (!values.has('shift-techo-v1')) values.set('shift-techo-v1', JSON.stringify({
@@ -24,36 +25,70 @@ export function createApp({ fetch, shifts = [shift()], key, direct = false,
   const documentEvents = new Map();
   const windowEvents = new Map();
   const elements = new Map();
+  const animations = [];
   const document = {
     addEventListener: (type, callback) => documentEvents.set(type, callback),
-    querySelector, querySelectorAll: () => [],
+    querySelector, querySelectorAll: () => [], createElement: () => makeElement(),
     documentElement: { dataset: {} }, body: { style: {} },
   };
   function querySelector(selector) {
     if (!elements.has(selector)) {
-      const listeners = new Map();
-      let value = '';
-      elements.set(selector, {
-        addEventListener: (type, callback) => listeners.set(type, callback),
-        emit: (type, event) => listeners.get(type)?.(event),
-        replaceChildren() { this.innerHTML = ''; },
-        get firstElementChild() { return this.innerHTML ? {} : null; },
-        dataset: {},
-        get value() { return value; },
-        set value(next) {
-          if (next !== value) this.selectionStart = this.selectionEnd = next.length;
-          value = next;
-        },
-        focus() { document.activeElement = this; },
-        blur() {
-          if (document.activeElement !== this) return;
-          document.activeElement = document.body;
-          this.emit('blur');
-        },
-        classList: { add() {}, remove() {} },
-      });
+      const element = makeElement();
+      if (selector === '#sheetWrap') element.hidden = true;
+      elements.set(selector, element);
     }
     return elements.get(selector);
+  }
+  function makeElement() {
+    const listeners = new Map();
+    let value = '';
+    return {
+      addEventListener: (type, callback) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(callback);
+      },
+      removeEventListener: (type, callback) => {
+        listeners.get(type)?.delete(callback);
+      },
+      emit(type, event) {
+        let result;
+        for (const callback of listeners.get(type) ?? []) result = callback(event);
+        return result;
+      },
+      replaceChildren() { this.innerHTML = ''; },
+      get firstElementChild() { return this.innerHTML ? {} : this.children[0] ?? null; },
+      attributes: new Map(),
+      setAttribute(name, value) { this.attributes.set(name, value); },
+      children: [],
+      appendChild(child) { this.children.push(child); child.parent = this; },
+      remove() { this.parent.children = this.parent.children.filter(child => child !== this); },
+      dataset: {},
+      style: {},
+      clientWidth: 360,
+      animate(keyframes, options) {
+        const animation = {
+          keyframes, options,
+          transform: keyframes[0].transform,
+          cancel() { this.cancelled = true; },
+          finish() { if (!this.cancelled) this.onfinish(); },
+        };
+        this.animation = animation;
+        animations.push(animation);
+        return animation;
+      },
+      get value() { return value; },
+      set value(next) {
+        if (next !== value) this.selectionStart = this.selectionEnd = next.length;
+        value = next;
+      },
+      focus() { document.activeElement = this; },
+      blur() {
+        if (document.activeElement !== this) return;
+        document.activeElement = document.body;
+        this.emit('blur');
+      },
+      classList: { add() {}, remove() {}, toggle() {} },
+    };
   }
   const context = createContext({
     console, fetch, crypto: webcrypto, Date: Clock, FormData: Form, URLSearchParams,
@@ -61,8 +96,12 @@ export function createApp({ fetch, shifts = [shift()], key, direct = false,
     navigator: { onLine: true },
     confirm,
     document,
-    window: { addEventListener: (type, callback) => windowEvents.set(type, callback) },
-    matchMedia: () => ({ matches: standalone }),
+    window: { addEventListener: (type, callback) => windowEvents.set(type, callback), scrollTo() {} },
+    matchMedia: query => ({ matches: query.includes('prefers-reduced-motion') ? reducedMotion : standalone }),
+    getComputedStyle: element => ({ transform: element.animation.transform }),
+    DOMMatrixReadOnly: class {
+      constructor(transform) { this.m41 = Number(transform?.match(/translate3d\(([-\d.]+)px/)?.[1] ?? 0); }
+    },
     localStorage: {
       getItem(key) {
         if (themeReadFails && key === 'shift-techo-theme') throw new Error('読み取り不可');
@@ -78,8 +117,9 @@ export function createApp({ fetch, shifts = [shift()], key, direct = false,
   run(source);
   return {
     run,
+    animations,
     element: querySelector,
-    emitDocument: type => documentEvents.get(type)?.(),
+    emitDocument: (type, event) => documentEvents.get(type)?.(event),
     emitWindow: type => windowEvents.get(type)?.(),
     saved: () => JSON.parse(values.get('shift-techo-v1')),
     savedRelay: () => JSON.parse(values.get('shift-techo-relay') || 'null'),

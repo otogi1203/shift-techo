@@ -56,10 +56,14 @@ function applyTheme(id) {
   <main>
     <section class="view" id="view-calendar">
       <div class="weekdays"><span>日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span>土</span></div>
-      <div class="grid" id="calendarGrid"></div>
-      <div class="cal-summary" id="calSummary"></div>
+      <div class="month-track" id="calendarMonth">
+        <div class="grid" id="calendarGrid"></div>
+        <div class="cal-summary" id="calSummary"></div>
+      </div>
     </section>
-    <section class="view" id="view-pay" hidden></section>
+    <section class="view" id="view-pay" hidden>
+      <div class="month-track" id="payMonth"></div>
+    </section>
     <section class="view" id="view-settings" hidden></section>
   </main>
 

@@ -18,7 +18,7 @@ test('シフトがない月にも入力欄を表示し、保存した金額を�
   const app = createApp({ storage, shifts: [] });
   openPay(app);
   const input = app.element('#actualPay');
-  const payView = app.element('#view-pay');
+  const payView = app.element('#payMonth');
   const heading = /<h2 id="actualPayHeading">給料実績<\/h2>/;
   assert.match(payView.innerHTML,
     /id="payEstimate"[\s\S]*id="actualPayHeading"[\s\S]*inputmode="numeric" aria-labelledby="actualPayHeading"[\s\S]*深夜（22時〜翌5時）/);
@@ -155,7 +155,7 @@ test('取り込み完了の再描画でも入力中の文字とフォーカス�
   })]]);
   const app = createApp({ storage, key: relayKey, fetch: () => new Promise(resolve => { respond = resolve; }) });
   openPay(app);
-  const payView = app.element('#view-pay');
+  const payView = app.element('#payMonth');
   Object.defineProperty(payView, 'innerHTML', { value: payView.innerHTML });
   const importing = app.run('state.settings.importEvents = true; importEvents({ manual: true })');
   const input = app.element('#actualPay');

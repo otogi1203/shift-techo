@@ -200,6 +200,12 @@ const view = { y: new Date().getFullYear(), m: new Date().getMonth(), tab: 'cale
 
 function render() {
   const tab = view.tab;
+  if (tab !== renderedTab) {
+    endMonthTouch();
+    clearMonthSlide();
+    renderedTab = tab;
+    swipeArea.classList.toggle('month-swipe', tab !== 'settings');
+  }
   for (const t of ['calendar', 'pay', 'settings']) $(`#view-${t}`).hidden = t !== tab;
   document.querySelectorAll('.tabbar button').forEach(b => {
     const active = b.dataset.tab === tab;
@@ -213,6 +219,9 @@ function render() {
   if (tab === 'calendar') renderCalendar();
   if (tab === 'pay') renderPay();
   if (tab === 'settings') renderSettings();
+  if (monthSlide) {
+    for (const neighbor of monthSlide.neighbors.values()) renderMonthNeighbor(neighbor);
+  }
   renderSyncBanner();
 }
 
@@ -221,18 +230,18 @@ function chip(s) {
   return `<span class="chip" style="--shift-soft:${c.soft}">${fmtT(s.start)}</span>`;
 }
 
-function renderCalendar() {
-  const first = new Date(view.y, view.m, 1);
-  const lastDate = new Date(view.y, view.m + 1, 0).getDate();
+function calendarGridHTML(y, m) {
+  const first = new Date(y, m, 1);
+  const lastDate = new Date(y, m + 1, 0).getDate();
   const cells = Math.ceil((first.getDay() + lastDate) / 7) * 7;
   const today = ymd(new Date());
   let html = '';
   for (let i = 0; i < cells; i++) {
-    const d = new Date(view.y, view.m, 1 - first.getDay() + i);
+    const d = new Date(y, m, 1 - first.getDay() + i);
     const key = ymd(d);
     const list = shiftsOn(key);
     const cls = ['cell', `dow${d.getDay()}`];
-    if (d.getMonth() !== view.m) cls.push('out');
+    if (d.getMonth() !== m) cls.push('out');
     if (key === today) cls.push('today');
     const label = `${d.getMonth() + 1}月${d.getDate()}日 シフト${list.length}件`;
     html += `<button class="${cls.join(' ')}" data-date="${key}" aria-label="${label}"${key === today ? ' aria-current="date"' : ''}>
@@ -241,10 +250,12 @@ function renderCalendar() {
       ${list.length > 3 ? `<span class="more">+${list.length - 3}</span>` : ''}
     </button>`;
   }
-  $('#calendarGrid').innerHTML = html;
+  return html;
+}
 
-  const sum = summarize(shiftsInMonth(view.y, view.m));
-  $('#calSummary').innerHTML = `
+function calendarSummaryHTML(y, m) {
+  const sum = summarize(shiftsInMonth(y, m));
+  return `
     <div class="stat estimate"><div class="label">見込み給料</div><div class="value">${yen(sum.total)}</div></div>
     <div class="stat-details">
       <div class="stat"><div class="label">出勤</div><div class="value">${sum.days.size}日</div></div>
@@ -252,19 +263,30 @@ function renderCalendar() {
     </div>`;
 }
 
+function renderCalendar() {
+  $('#calendarGrid').innerHTML = calendarGridHTML(view.y, view.m);
+  $('#calSummary').innerHTML = calendarSummaryHTML(view.y, view.m);
+}
+
+const actualPayMonth = (y, m) => `${y}-${pad(m + 1)}`;
+const payHintHTML = '<p class="hint center">※ 見込み給料は、税金・社会保険料を引く前の概算です。深夜（22時〜翌5時）は勤務先ごとの割増率で計算しています。</p>';
+
+function actualPayCardHTML(y, m, interactive) {
+  return `<section class="card">
+    <h2${interactive ? ' id="actualPayHeading"' : ''}>給料実績</h2>
+    <div class="field actual-pay-field">
+      <span aria-hidden="true">¥</span>
+      ${interactive
+        ? '<input id="actualPay" type="text" inputmode="numeric" aria-labelledby="actualPayHeading">'
+        : `<input type="text" value="${esc(actualPayText(actualPayMonth(y, m)))}" readonly tabindex="-1">`}
+    </div>
+  </section>`;
+}
+
 function renderPay() {
-  const payView = $('#view-pay');
-  if (!payView.firstElementChild) {
-    payView.innerHTML = `
-      <div id="payEstimate"></div>
-      <section class="card">
-        <h2 id="actualPayHeading">給料実績</h2>
-        <div class="field actual-pay-field">
-          <span aria-hidden="true">¥</span>
-          <input id="actualPay" type="text" inputmode="numeric" aria-labelledby="actualPayHeading">
-        </div>
-      </section>
-      <p class="hint center">※ 見込み給料は、税金・社会保険料を引く前の概算です。深夜（22時〜翌5時）は勤務先ごとの割増率で計算しています。</p>`;
+  const payTrack = $('#payMonth');
+  if (!payTrack.firstElementChild) {
+    payTrack.innerHTML = `<div id="payEstimate"></div>${actualPayCardHTML(view.y, view.m, true)}${payHintHTML}`;
 
     const input = $('#actualPay');
     input.addEventListener('input', () => saveActualPay(input.dataset.month, input.value));
@@ -278,16 +300,18 @@ function renderPay() {
   }
 
   // 同じ月の再描画では入力欄をそのまま使い、編集中の文字やカーソルを保つ。
-  const month = `${view.y}-${pad(view.m + 1)}`;
+  const month = actualPayMonth(view.y, view.m);
   const input = $('#actualPay');
   if (input.dataset.month !== month) {
     if (document.activeElement === input) input.blur();
     input.dataset.month = month;
   }
   if (document.activeElement !== input) input.value = actualPayText(month);
+  $('#payEstimate').innerHTML = payEstimateHTML(view.y, view.m);
+}
 
-  const sum = summarize(shiftsInMonth(view.y, view.m));
-
+function payEstimateHTML(y, m) {
+  const sum = summarize(shiftsInMonth(y, m));
   const wpCards = [...sum.byWp.entries()].map(([id, w]) => {
     const wp = getWp(id);
     return `<section class="card">
@@ -303,9 +327,9 @@ function renderPay() {
       </dl></section>`;
   }).join('');
 
-  $('#payEstimate').innerHTML = `
+  return `
     <section class="card pay-hero">
-      <div class="label">${view.m + 1}月に働いた分の見込み給料</div>
+      <div class="label">${m + 1}月に働いた分の見込み給料</div>
       <div class="big">${yen(sum.total)}</div>
       <div class="meta"><span>出勤 ${sum.days.size}日</span><span>勤務 ${hrs(sum.work)}</span>${sum.night ? `<span>深夜 ${hrs(sum.night)}</span>` : ''}</div>
     </section>
@@ -1427,14 +1451,244 @@ function toast(msg) {
 /* =========================================================
    イベント
    ========================================================= */
-function shiftMonth(delta) {
-  const d = new Date(view.y, view.m + delta, 1);
-  view.y = d.getFullYear(); view.m = d.getMonth();
-  render();
+const swipeArea = $('main');
+const visibleMonth = () => view.y * 12 + view.m;
+const monthTransform = offset => `translate3d(${offset}px, 0, 0)`;
+const monthTouchVelocityWindow = 100;
+let renderedTab, monthSlide, monthTouch, ignoreCalendarClickUntil = 0;
+
+function monthParts(month) {
+  const y = Math.floor(month / 12);
+  return [y, month - y * 12];
 }
+
+function startMonthSlide() {
+  const track = $(view.tab === 'calendar' ? '#calendarMonth' : '#payMonth');
+  track.style.willChange = 'transform';
+  // main の幅 = 表示中のページ幅 + 左右 8px ずつの間隔。
+  return { track, width: swipeArea.clientWidth, offset: 0, neighbors: new Map() };
+}
+
+function placeMonthNeighbor(slide, page, neighbor) {
+  const gap = page < 0 ? `- ${-page * 16}px` : `+ ${page * 16}px`;
+  neighbor.panel.style.left = `calc(${page * 100}% ${gap})`;
+  slide.neighbors.set(page, neighbor);
+}
+
+function addMonthNeighbor(slide, page, month) {
+  const panel = document.createElement('div');
+  panel.className = 'month-neighbor';
+  panel.setAttribute('inert', '');
+  panel.setAttribute('aria-hidden', 'true');
+  slide.track.appendChild(panel);
+  const neighbor = { month, panel };
+  placeMonthNeighbor(slide, page, neighbor);
+  return neighbor;
+}
+
+function renderMonthNeighbor({ month, panel }) {
+  const [y, m] = monthParts(month);
+  panel.innerHTML = view.tab === 'calendar'
+    ? `<div class="grid">${calendarGridHTML(y, m)}</div><div class="cal-summary">${calendarSummaryHTML(y, m)}</div>`
+    : `<div>${payEstimateHTML(y, m)}</div>${actualPayCardHTML(y, m, false)}${payHintHTML}`;
+}
+
+function setMonthOffset(slide, offset) {
+  slide.offset = offset;
+  slide.track.style.transform = monthTransform(offset);
+}
+
+function clearMonthSlide() {
+  if (!monthSlide) return;
+  const { track, animation, neighbors } = monthSlide;
+  monthSlide = null;
+  animation?.cancel();
+  for (const { panel } of neighbors.values()) panel.remove();
+  track.style.transform = '';
+  track.style.willChange = '';
+}
+
+function settleMonthSlide() {
+  const slide = monthSlide;
+  if (!slide.offset || !slide.track.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    clearMonthSlide();
+    return;
+  }
+  const animation = slide.track.animate(
+    [{ transform: monthTransform(slide.offset) }, { transform: monthTransform(0) }],
+    { duration: 250, easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'forwards' },
+  );
+  slide.animation = animation;
+  animation.onfinish = () => {
+    if (monthSlide?.animation !== animation) return;
+    clearMonthSlide();
+  };
+}
+
+function commitMonth(month) {
+  const slide = monthSlide;
+  const previous = visibleMonth();
+  const step = Math.sign(month - previous);
+  const neighbors = slide.neighbors;
+  slide.neighbors = new Map();
+  // 連続スワイプでは、まだ見えている元の隣月も同じ位置に残す。
+  for (const [page, neighbor] of neighbors) {
+    if (page === step) neighbor.panel.remove();
+    else placeMonthNeighbor(slide, page - step, neighbor);
+  }
+  addMonthNeighbor(slide, -step, previous);
+  [view.y, view.m] = monthParts(month);
+  // 本体と隣月を入れ替えた分だけ位置を補正し、見た目を保つ。
+  setMonthOffset(slide, slide.offset + step * slide.width);
+  render();
+  settleMonthSlide();
+}
+
+function requestMonth(month) {
+  if (view.tab === 'settings' || month === visibleMonth()) return;
+  endMonthTouch();
+  clearMonthSlide();
+  monthSlide = startMonthSlide();
+  commitMonth(month);
+}
+
+function shiftMonth(delta) {
+  requestMonth(visibleMonth() + delta);
+}
+
+function pauseMonthSlide() {
+  const slide = monthSlide;
+  if (!slide?.animation) return false;
+  const transform = getComputedStyle(slide.track).transform;
+  setMonthOffset(slide, new DOMMatrixReadOnly(transform === 'none' ? undefined : transform).m41);
+  slide.animation.cancel();
+  slide.animation = null;
+  return true;
+}
+
+function startMonthTouch(e) {
+  if (view.tab === 'settings' || monthTouch || e.touches.length !== 1) return;
+  ignoreCalendarClickUntil = 0;
+  const input = $('#actualPay');
+  if (view.tab === 'pay' && e.target === input && document.activeElement === input) return;
+  const { clientX: x, clientY: y } = e.touches[0];
+  monthTouch = { target: e.target, x, y, samples: [{ x, time: e.timeStamp }], paused: pauseMonthSlide() };
+  // 再描画でマスが置き換わっても、指を置いた要素はタッチイベントを受け取る。
+  e.target.addEventListener('touchmove', moveMonthTouch, { passive: false });
+  e.target.addEventListener('touchend', releaseMonthTouch, { passive: false });
+  e.target.addEventListener('touchcancel', cancelMonthTouch);
+}
+
+function endMonthTouch() {
+  if (!monthTouch) return;
+  const { target } = monthTouch;
+  target.removeEventListener('touchmove', moveMonthTouch);
+  target.removeEventListener('touchend', releaseMonthTouch);
+  target.removeEventListener('touchcancel', cancelMonthTouch);
+  if (monthTouch.axis === 'x') ignoreCalendarClickUntil = Date.now() + 400;
+  monthTouch = null;
+}
+
+function updateMonthTouch(e, point) {
+  const touch = monthTouch;
+  if (touch.axis === 'y') return;
+  const { samples } = touch;
+  const time = e.timeStamp;
+  samples.push({ x: point.clientX, time });
+  // 速度を測る区間の始点を補間できるよう、区間の直前も1点残す。
+  while (samples.length > 2 && samples[1].time <= time - monthTouchVelocityWindow) samples.shift();
+  const dx = point.clientX - touch.x;
+  const dy = point.clientY - touch.y;
+  if (!touch.axis) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+    touch.axis = Math.abs(dx) > Math.abs(dy) * 1.5 ? 'x' : 'y';
+    if (touch.axis === 'x') {
+      pauseMonthSlide();
+      const slide = monthSlide ??= startMonthSlide();
+      touch.startOffset = slide.offset;
+    } else if (touch.paused) {
+      touch.paused = false;
+      settleMonthSlide();
+    }
+  }
+  if (touch.axis !== 'x') return;
+  if (e.cancelable) e.preventDefault();
+  const slide = monthSlide;
+  const min = Math.min(0, touch.startOffset) - slide.width;
+  const max = Math.max(0, touch.startOffset) + slide.width;
+  const offset = Math.max(min, Math.min(max, touch.startOffset + dx));
+  const side = -Math.sign(offset);
+  const pages = slide.width ? Math.ceil(Math.abs(offset) / slide.width) : 0;
+  for (const [page, { panel }] of slide.neighbors) {
+    if (page * side > 0 && Math.abs(page) <= pages) continue;
+    panel.remove();
+    slide.neighbors.delete(page);
+  }
+  for (let i = 1; i <= pages; i++) {
+    const page = i * side;
+    if (!slide.neighbors.has(page)) {
+      renderMonthNeighbor(addMonthNeighbor(slide, page, visibleMonth() + page));
+    }
+  }
+  setMonthOffset(slide, offset);
+}
+
+function moveMonthTouch(e) {
+  if (e.touches.length !== 1) { cancelMonthTouch(); return; }
+  updateMonthTouch(e, e.touches[0]);
+}
+
+function monthTouchVelocity(samples) {
+  const [first, second] = samples;
+  const last = samples[samples.length - 1];
+  const startTime = Math.max(first.time, last.time - monthTouchVelocityWindow);
+  const startX = startTime === first.time ? first.x
+    : first.x + (second.x - first.x) * (startTime - first.time) / (second.time - first.time);
+  return (last.x - startX) / Math.max(1, last.time - startTime);
+}
+
+function releaseMonthTouch(e) {
+  if (e.touches.length) { cancelMonthTouch(); return; }
+  updateMonthTouch(e, e.changedTouches[0]);
+  const touch = monthTouch;
+  endMonthTouch();
+  if (touch.axis !== 'x') {
+    if (touch.paused) settleMonthSlide();
+    return;
+  }
+  const dx = e.changedTouches[0].clientX - touch.x;
+  const direction = Math.sign(dx);
+  const velocity = monthTouchVelocity(touch.samples) * direction;
+  const distance = Math.abs(dx);
+  if (velocity > -.2 &&
+      (distance >= 60 || (distance >= 16 && velocity >= .45))) {
+    commitMonth(visibleMonth() - direction);
+  } else {
+    settleMonthSlide();
+  }
+}
+
+function cancelMonthTouch() {
+  const horizontal = monthTouch?.axis === 'x';
+  const paused = monthTouch?.paused;
+  endMonthTouch();
+  if (horizontal || paused) settleMonthSlide();
+}
+
+// WebKit がジェスチャー開始前から非 passive のリスナーを認識できるようにする。
+// 実際の処理は、再描画で外れることがある開始要素のリスナーが担当する。
+swipeArea.addEventListener('touchmove', () => {}, { passive: false });
+swipeArea.addEventListener('touchstart', startMonthTouch, { passive: true });
+document.addEventListener('touchstart', e => {
+  if (e.touches.length > 1) cancelMonthTouch();
+}, { capture: true, passive: true });
+
 $('#prevMonth').addEventListener('click', () => shiftMonth(-1));
 $('#nextMonth').addEventListener('click', () => shiftMonth(1));
-$('#todayBtn').addEventListener('click', () => { const t = new Date(); view.y = t.getFullYear(); view.m = t.getMonth(); render(); });
+$('#todayBtn').addEventListener('click', () => {
+  const t = new Date();
+  requestMonth(t.getFullYear() * 12 + t.getMonth());
+});
 
 $('.tabbar').addEventListener('click', e => {
   const b = e.target.closest('[data-tab]');
@@ -1445,18 +1699,9 @@ $('.tabbar').addEventListener('click', e => {
 });
 
 $('#calendarGrid').addEventListener('click', e => {
+  if (e.detail && Date.now() < ignoreCalendarClickUntil) return;
   const c = e.target.closest('.cell');
   if (c) openDay(c.dataset.date);
-});
-// 左右スワイプで月を移動
-let touch = null;
-$('#calendarGrid').addEventListener('touchstart', e => { const t = e.touches[0]; touch = { x: t.clientX, y: t.clientY }; }, { passive: true });
-$('#calendarGrid').addEventListener('touchend', e => {
-  if (!touch) return;
-  const t = e.changedTouches[0];
-  const dx = t.clientX - touch.x, dy = t.clientY - touch.y;
-  touch = null;
-  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) shiftMonth(dx < 0 ? 1 : -1);
 });
 
 $('#syncBanner').addEventListener('click', e => {

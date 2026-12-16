@@ -1,6 +1,6 @@
 // オフラインでも開けるように、アプリ本体をキャッシュする Service Worker
 // アプリを更新したら CACHE の番号を上げると古いキャッシュが消える
-const CACHE = 'shift-techo-v10';
+const CACHE = 'shift-techo-v11';
 const ASSETS = [
   './',
   './index.html',
